@@ -9,6 +9,7 @@ import type {
   TaskView,
   TaskWorkerFinish,
 } from "@abridge/protocol";
+import { isCloudAndroidCarrier } from "./cloud-android-store.js";
 import { TaskImages } from "./task-images.js";
 import { digest, identifier, secretKey } from "./store.js";
 import { BridgeError, nowSeconds } from "./types.js";
@@ -210,6 +211,7 @@ export class TaskStore {
   }
 
   eligible(deviceId: string, recipient: string): boolean {
+    if (isCloudAndroidCarrier(this.db, deviceId)) return false;
     const device = this.db
       .prepare(
         "SELECT capabilities FROM devices WHERE id=? AND owner_id=? AND revoked_at IS NULL AND platform='android'",
@@ -227,6 +229,8 @@ export class TaskStore {
 
   create(actor: string, input: TaskCreate): TaskRow {
     return this.atomic(() => {
+      if (isCloudAndroidCarrier(this.db, input.device_id))
+        throw new BridgeError("not_found", "Eligible Android device not found", 404);
       const existing = this.db
         .prepare("SELECT * FROM tasks WHERE actor_id=? AND request_id=?")
         .get(actor, input.request_id) as unknown as TaskRow | undefined;

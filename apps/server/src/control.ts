@@ -163,7 +163,12 @@ export class ControlService {
   authorizedDevice(agentConnection: AgentConnection, deviceId: string): Device {
     const current = this.currentAgentConnection(agentConnection),
       device = this.store.device(deviceId);
-    if (!device || device.owner_id !== current.owner_id || deviceAccess(current, device).access !== "allowed")
+    if (
+      !device ||
+      this.store.isCloudAndroidCarrier(deviceId) ||
+      device.owner_id !== current.owner_id ||
+      deviceAccess(current, device).access !== "allowed"
+    )
       throw new BridgeError("not_found", "Device does not exist or is not granted", 404);
     return device;
   }
@@ -171,7 +176,10 @@ export class ControlService {
     const current = this.currentAgentConnection(agentConnection);
     return this.store
       .devices(current.owner_id)
-      .filter((device) => deviceAccess(current, device).access === "allowed")
+      .filter(
+        (device) =>
+          !this.store.isCloudAndroidCarrier(device.id) && deviceAccess(current, device).access === "allowed",
+      )
       .map((device) => this.deviceView(device, current));
   }
   deviceView(
@@ -416,6 +424,7 @@ export class ControlService {
       agentConnection.revoked_at !== null ||
       agentConnectionExpired(agentConnection, this.now()) ||
       !device ||
+      this.store.isCloudAndroidCarrier(device.id) ||
       !connection ||
       connection.paused ||
       this.mono() - connection.heartbeatAt > 30 ||
@@ -481,7 +490,11 @@ export class ControlService {
   private ownedSession(agentConnection: AgentConnection, id: string): ControlSession {
     this.currentAgentConnection(agentConnection);
     const session = this.store.session(id);
-    if (!session || session.agent_connection_id !== agentConnection.id)
+    if (
+      !session ||
+      session.agent_connection_id !== agentConnection.id ||
+      this.store.isCloudAndroidCarrier(session.device_id)
+    )
       throw new BridgeError("not_found", "Session does not exist or is not granted", 404);
     return session;
   }
@@ -519,7 +532,8 @@ export class ControlService {
     return { session_id: id, status: "stopped" };
   }
   taskDeviceReady(device: Device): boolean {
-    if (!this.deviceConnections.get(device.id)?.taskSessionAck) return false;
+    if (this.store.isCloudAndroidCarrier(device.id) || !this.deviceConnections.get(device.id)?.taskSessionAck)
+      return false;
     const view = this.deviceView(device);
     return view.available.screen === true && view.available.input === true;
   }
@@ -922,7 +936,7 @@ export class ControlService {
       },
       devices: this.store
         .devices(agentConnection.owner_id)
-        .filter((device) => device.revoked_at === null)
+        .filter((device) => device.revoked_at === null && !this.store.isCloudAndroidCarrier(device.id))
         .map((device) => {
           const access = deviceAccess(agentConnection, device),
             view = this.deviceView(device);
@@ -962,7 +976,10 @@ export class ControlService {
     await Promise.allSettled(
       this.store.agentConnectionSessions(agentConnection.id).map(async (session) => {
         const device = this.store.device(session.device_id);
-        const capabilities = device ? deviceAccess(updated, device).capabilities : [];
+        const capabilities =
+          device && !this.store.isCloudAndroidCarrier(device.id)
+            ? deviceAccess(updated, device).capabilities
+            : [];
         if (
           agentConnectionExpired(updated, this.now()) ||
           session.capabilities.some((cap) => !capabilities.includes(cap))
