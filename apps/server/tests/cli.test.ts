@@ -4,12 +4,14 @@ import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync, type ChildProcess } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import {
   spawnVerificationProcess,
   stopVerificationProcess,
 } from "../../../tools/lib/verification-process.js";
 import { once } from "node:events";
 import product from "../../../package.json" with { type: "json" };
+import { Store } from "../src/store.js";
 const serverCli = resolve("dist/server/cli.js");
 function launch(
   args: string[],
@@ -71,6 +73,57 @@ test("version is a pure command without default database initialization", async 
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout.trim(), product.version);
     assert.deepEqual(await readdir(dir), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+test("cloud Android CLI persists provisioning intent for the enrolled handset only", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "abridge-cloud-cli-"));
+  const db = join(dir, "server.db");
+  try {
+    const store = new Store(db);
+    let ownerId: string, handsetId: string, otherId: string;
+    try {
+      const owner = await store.createUser("fixture-owner", "fixture-password-123!");
+      const addHandset = (name: string) => {
+        const { device } = store.createDevice(owner.id, name, ["screen", "input"]);
+        store.updateDeviceMetadata(device.id, device.credential_version, device.epoch, {
+          platform: "android",
+          version: "fixture",
+        });
+        return device.id;
+      };
+      ownerId = owner.id;
+      handsetId = addHandset("Bound phone");
+      otherId = addHandset("Other phone");
+    } finally {
+      store.close();
+    }
+    const fixture = new DatabaseSync(db);
+    try {
+      // Generated device IDs use base64url and can begin with a hyphen.
+      fixture.prepare("UPDATE devices SET id=? WHERE id=?").run("-fixture-id", otherId);
+      otherId = "-fixture-id";
+    } finally {
+      fixture.close();
+    }
+    const run = (action: string, id = handsetId) =>
+      spawnSync(process.execPath, [serverCli, "cloud-android", action, "--db", db, "--", ownerId, id], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+    assert.equal(run("provision").status, 1);
+    assert.equal(run("enroll").status, 0);
+    const provision = run("provision");
+    assert.equal(provision.status, 0, provision.stderr);
+    assert.equal(JSON.parse(provision.stdout).status, "provisioning");
+    assert.equal(run("provision").stdout, provision.stdout);
+    assert.equal(run("status").stdout, provision.stdout);
+    const otherStatus = run("status", otherId);
+    assert.equal(otherStatus.status, 0, otherStatus.stderr);
+    assert.equal(otherStatus.stdout.trim(), "null");
+    assert.equal(run("enroll", otherId).status, 0);
+    assert.equal(run("provision", otherId).status, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

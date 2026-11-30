@@ -187,7 +187,8 @@ export async function createServer(config: ServerConfig) {
   function owned(request: FastifyRequest): Device {
     const user = account(request),
       device = store.device((request.params as { id: string }).id);
-    if (!device || device.owner_id !== user.id) throw new BridgeError("not_found", "Device not found", 404);
+    if (!device || device.owner_id !== user.id || store.isCloudAndroidCarrier(device.id))
+      throw new BridgeError("not_found", "Device not found", 404);
     return device;
   }
   function rateLimit(request: FastifyRequest, scope = "signin", limit = 10): void {
@@ -315,6 +316,7 @@ export async function createServer(config: ServerConfig) {
     requireAdmin(request);
     const devicesByOwner = new Map<string, AdminOverview["users"][number]["devices"]>();
     for (const device of store.activeDevices()) {
+      if (store.isCloudAndroidCarrier(device.id)) continue;
       const view = control.deviceView(device);
       const devices = devicesByOwner.get(device.owner_id) ?? [];
       devices.push({
@@ -400,7 +402,10 @@ export async function createServer(config: ServerConfig) {
   });
   app.get("/api/me", async (request) => account(request));
   app.get("/api/devices", async (request) => ({
-    devices: store.devices(account(request).id).map((device) => control.deviceView(device)),
+    devices: store
+      .devices(account(request).id)
+      .filter((device) => !store.isCloudAndroidCarrier(device.id))
+      .map((device) => control.deviceView(device)),
   }));
   app.post("/api/devices", async (request) => {
     const user = account(request),

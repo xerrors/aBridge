@@ -1,4 +1,5 @@
 import { ControllerChat } from "./controller-chat.js";
+import { CloudAndroidStore, isCloudAndroidCarrier } from "./cloud-android-store.js";
 import { INSTANCE_ADMIN_ACTOR_ID, TaskStore } from "./task-store.js";
 import { createHash, createHmac, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
@@ -112,6 +113,7 @@ export class Store {
   private readonly db: DatabaseSync;
   private readonly bootstrapKey = randomBytes(32);
   readonly path: string;
+  readonly cloudAndroid: CloudAndroidStore;
   readonly tasks: TaskStore;
   readonly controllerChat: ControllerChat;
   readonly groups: GroupStore;
@@ -127,6 +129,7 @@ export class Store {
       else if (version !== 6)
         throw new BridgeError("schema_mismatch", "Use a development database matching this version", 500);
 
+      this.cloudAndroid = new CloudAndroidStore(this.db);
       this.groups = new GroupStore(this.db);
       this.tasks = new TaskStore(this.db, this.path + ".task-images");
       this.controllerChat = new ControllerChat(this.db, this.tasks);
@@ -154,6 +157,9 @@ export class Store {
   }
   close(): void {
     this.db.close();
+  }
+  isCloudAndroidCarrier(deviceId: string): boolean {
+    return isCloudAndroidCarrier(this.db, deviceId);
   }
   private transaction<T>(action: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
