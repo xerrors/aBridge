@@ -1,4 +1,3 @@
-import { ControllerChat } from "./controller-chat.js";
 import { CloudAndroidStore, isCloudAndroidCarrier } from "./cloud-android-store.js";
 import { INSTANCE_ADMIN_ACTOR_ID, TaskStore } from "./task-store.js";
 import { createHash, createHmac, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
@@ -115,7 +114,6 @@ export class Store {
   readonly path: string;
   readonly cloudAndroid: CloudAndroidStore;
   readonly tasks: TaskStore;
-  readonly controllerChat: ControllerChat;
   readonly groups: GroupStore;
   constructor(path: string) {
     this.path = resolve(path);
@@ -132,7 +130,6 @@ export class Store {
       this.cloudAndroid = new CloudAndroidStore(this.db);
       this.groups = new GroupStore(this.db);
       this.tasks = new TaskStore(this.db, this.path + ".task-images");
-      this.controllerChat = new ControllerChat(this.db, this.tasks);
       this.db.exec(MANAGED_BROWSER_SCHEMA);
       const columns = new Set(
         this.all<{ name: string }>("PRAGMA table_info(managed_browsers)").map(({ name }) => name),

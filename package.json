@@ -44,7 +44,6 @@
     "desktop:windows": ".local\\release\\windows\\aBridge\\aBridge.exe",
     "windows:shell:check": "node --import tsx tools/windows-native.ts check",
     "test:windows:shell:live": "node --import tsx tools/check-windows-shell.ts",
-    "controller:web:build": "npm --prefix apps/controller/ui run build",
     "agent:build": "cd apps/agent && go build -o ../../dist/agent/abridge-agent ./cmd/abridge-agent",
     "agent:check": "cd apps/agent && go test -race ./... && go vet ./...",
     "package:browser-client": "npm run build && node --import tsx tools/package-browser-client.ts"

@@ -103,28 +103,5 @@ export const taskSessionClosedSchema = z
   })
   .strict();
 
-export const controllerMessageSchema = z.object({
-  id,
-  text: z.string(),
-  recipient_id: id.nullable(),
-  device_id: id.nullable(),
-  status: z.enum(["draft", "confirmed", "cancelled"]),
-  task_id: id.nullable(),
-  created_at: z.number(),
-  updated_at: z.number(),
-});
-export type ControllerMessage = z.infer<typeof controllerMessageSchema>;
-export const controllerChatSchema = z.object({
-  messages: z.array(controllerMessageSchema),
-  has_more: z.boolean(),
-});
-export const controllerMessageInputSchema = z
-  .object({
-    request_id: id,
-    text: z.string().trim().min(1).max(4000),
-  })
-  .strict();
-export const controllerTargetSchema = z.object({ recipient_id: id, device_id: id }).strict();
-
-export const controllerSettingsSchema = z.object({ require_task_approval: z.boolean() }).strict();
-export type ControllerSettings = z.infer<typeof controllerSettingsSchema>;
+export const taskReceiverSettingsSchema = z.object({ require_task_approval: z.boolean() }).strict();
+export type TaskReceiverSettings = z.infer<typeof taskReceiverSettingsSchema>;

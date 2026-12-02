@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHmac } from "node:crypto";
@@ -29,6 +29,36 @@ async function fixture(adminToken?: string) {
 function headers(token: string) {
   return { host: "127.0.0.1", authorization: "Bearer " + token };
 }
+
+test("serves management and device authorization without the AI Home controller", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "abridge-public-web-"));
+  let close: (() => Promise<void>) | undefined;
+  try {
+    const staticRoot = join(dir, "web");
+    await mkdir(staticRoot);
+    await writeFile(join(staticRoot, "index.html"), "Public aBridge");
+    const server = await createServer({ dbPath: join(dir, "server.db"), staticRoot, port: 0 });
+    close = server.close;
+    const headers = { host: "localhost" };
+    for (const url of ["/", "/admin", "/admin/", "/?authorize=fixture"]) {
+      const result = await server.app.inject({ url, headers });
+      assert.equal(result.statusCode, 200, url);
+      assert.equal(result.body, "Public aBridge");
+    }
+    for (const url of [
+      "/controller",
+      "/controller/",
+      "/controller/static/app.js",
+      "/api/controller/chat",
+      "/api/controller/settings",
+    ]) {
+      assert.equal((await server.app.inject({ url, headers })).statusCode, 404, url);
+    }
+  } finally {
+    await close?.();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("admin token and browser sessions persist across restart, rotation revokes both, env overrides file", async () => {
   const f = await fixture();

@@ -1,4 +1,3 @@
-import { registerControllerChat } from "./controller-chat.js";
 import { registerGroupRoutes } from "./group-routes.js";
 import { registerTaskRoutes } from "./task-routes.js";
 import { existsSync } from "node:fs";
@@ -52,7 +51,6 @@ export interface ServerConfig {
   host?: string;
   port?: number;
   staticRoot?: string;
-  controllerStaticRoot?: string;
   allowedHosts?: string[];
   allowedOrigins?: string[];
   publicOrigin?: string;
@@ -389,7 +387,6 @@ export async function createServer(config: ServerConfig) {
     setCookie(reply, request, "", 0);
     return { ok: true };
   });
-  registerControllerChat(app, store.controllerChat, account, rateLimit);
   registerGroupRoutes(app, { store, account, requireAdmin, rateLimit });
   registerTaskRoutes(app, {
     store,
@@ -831,7 +828,6 @@ export async function createServer(config: ServerConfig) {
   }
   addSocket("/ws/device", "computer");
   addSocket("/ws/browser", "browser");
-  const controllerAvailable = Boolean(config.controllerStaticRoot && existsSync(config.controllerStaticRoot));
   if (config.staticRoot && existsSync(config.staticRoot)) {
     await app.register(staticFiles, {
       root: resolve(config.staticRoot),
@@ -839,31 +835,13 @@ export async function createServer(config: ServerConfig) {
       decorateReply: true,
     });
     for (const path of ["/", "/admin", "/admin/"])
-      app.get(path, async (request, reply) => {
-        if (path === "/" && controllerAvailable && !(request.query as { authorize?: string }).authorize)
-          return reply.redirect("/admin");
+      app.get(path, async (_request, reply) => {
         reply.header(
           "content-security-policy",
           "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
         );
         return reply.sendFile("index.html");
       });
-  }
-  if (controllerAvailable) {
-    await app.register(async (controller) => {
-      await controller.register(staticFiles, {
-        root: resolve(config.controllerStaticRoot!),
-        prefix: "/controller/static/",
-      });
-      for (const entry of ["/controller", "/controller/"])
-        controller.get(entry, async (_request, reply) => {
-          reply.header(
-            "content-security-policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'none'; frame-ancestors 'none'",
-          );
-          return reply.sendFile("index.html");
-        });
-    });
   }
   let closed = false;
   async function close(): Promise<void> {

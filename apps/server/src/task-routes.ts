@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
   taskCreateSchema,
-  controllerSettingsSchema,
+  taskReceiverSettingsSchema,
   adminDeviceChatInputSchema,
   taskDecisionSchema,
   taskWorkerEventSchema,
@@ -28,14 +28,14 @@ export function registerTaskRoutes(app: FastifyInstance, context: TaskRouteConte
   const tasks = store.tasks;
   const taskId = (request: FastifyRequest) => (request.params as { id: string }).id;
 
-  app.get("/api/controller/settings", async (request, reply) => {
+  app.get("/api/tasks/settings", async (request, reply) => {
     reply.header("Cache-Control", "no-store");
     return tasks.settings(account(request).id);
   });
-  app.put("/api/controller/settings", async (request, reply) => {
+  app.put("/api/tasks/settings", async (request, reply) => {
     const user = account(request);
     reply.header("Cache-Control", "no-store");
-    return tasks.updateSettings(user.id, controllerSettingsSchema.parse(request.body));
+    return tasks.updateSettings(user.id, taskReceiverSettingsSchema.parse(request.body));
   });
 
   app.get("/api/tasks", async (request) => ({ tasks: tasks.list(account(request).id) }));

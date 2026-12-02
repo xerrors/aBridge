@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
-  ControllerSettings,
+  TaskReceiverSettings,
   TaskAuditEntry,
   TaskCreate,
   TaskEvent,
@@ -72,14 +72,14 @@ export class TaskStore {
     `);
   }
 
-  settings(user: string): ControllerSettings {
+  settings(user: string): TaskReceiverSettings {
     const row = this.db
       .prepare("SELECT require_task_approval FROM task_receiver_settings WHERE user_id=?")
       .get(user) as { require_task_approval: number } | undefined;
     return { require_task_approval: row?.require_task_approval === 1 };
   }
 
-  updateSettings(user: string, settings: ControllerSettings): ControllerSettings {
+  updateSettings(user: string, settings: TaskReceiverSettings): TaskReceiverSettings {
     this.db
       .prepare(
         "INSERT INTO task_receiver_settings(user_id,require_task_approval) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET require_task_approval=excluded.require_task_approval",

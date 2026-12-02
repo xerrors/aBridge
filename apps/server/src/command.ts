@@ -122,7 +122,6 @@ export async function serverMain(args = process.argv.slice(2)): Promise<void> {
     host: values.host ?? process.env.ABRIDGE_HOST ?? "127.0.0.1",
     port,
     staticRoot,
-    controllerStaticRoot: process.env.ABRIDGE_CONTROLLER_WEB_ROOT,
     allowedHosts: split(values["allowed-hosts"] ?? process.env.ABRIDGE_ALLOWED_HOSTS),
     allowedOrigins: split(values["allowed-origins"] ?? process.env.ABRIDGE_ALLOWED_ORIGINS),
     publicOrigin: values["public-origin"] ?? process.env.ABRIDGE_PUBLIC_ORIGIN,

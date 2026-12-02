@@ -27,7 +27,7 @@ test("receiver settings govern new tasks across entry points and persist without
     const receiverHeaders = auth(receiver.id),
       senderHeaders = auth(sender.id);
     const adminHeaders = { host: "localhost", authorization: `Bearer ${options.adminToken}` };
-    const settings = "/api/controller/settings";
+    const settings = "/api/tasks/settings";
     const put = (payload: Record<string, unknown>, headers: Record<string, string> = receiverHeaders) =>
       server.app.inject({ method: "PUT", url: settings, headers, payload });
     const send = (
@@ -109,18 +109,6 @@ test("receiver settings govern new tasks across entry points and persist without
       ).json().task.status,
       "queued",
     );
-    const draft = (await send("/api/controller/chat", { request_id: "chat-on", text: "View clock" })).json()
-      .message;
-    const target = await server.app.inject({
-      method: "PATCH",
-      url: `/api/controller/chat/${draft.id}`,
-      headers: senderHeaders,
-      payload: { recipient_id: receiver.id, device_id: device.id },
-    });
-    assert.equal(target.statusCode, 200, target.body);
-    const confirmed = await send(`/api/controller/chat/${draft.id}/confirm`, {});
-    assert.equal(confirmed.statusCode, 200, confirmed.body);
-    assert.equal(confirmed.json().task.status, "approval");
     assert.equal((await submit("default-off")).json().task.status, "approval");
     assert.equal((await send(`/api/tasks/${pending.id}/decision`, { approve: true })).statusCode, 404);
     await server.close();
@@ -141,7 +129,6 @@ test("receiver settings govern new tasks across entry points and persist without
     assert.equal(adminRetry.id, adminPending.id);
     assert.equal(adminRetry.status, "approval");
     assert.equal((await submit("receiver-on")).json().task.status, "approval");
-    assert.equal((await send(`/api/controller/chat/${draft.id}/confirm`, {})).json().task.status, "approval");
     assert.equal((await submit("off-again")).json().task.status, "approval");
     assert.equal(
       (
