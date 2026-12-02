@@ -1,6 +1,4 @@
-import { deviceTypeLabel } from "../devices/metadata.js";
-import { RefreshButton } from "./refresh-button.js";
-import { ChevronDown, Plus } from "lucide-preact";
+import { ChevronDown, Plus, RefreshCw } from "lucide-preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
   adminCreateUserSchema,
@@ -15,7 +13,7 @@ function dateTime(value: number | null): string {
   return value === null ? "尚未连接" : new Date(value * 1000).toLocaleString("zh-CN");
 }
 
-export function UserAdminPage({
+export function InstanceAdminPage({
   requireLogin,
   notify,
 }: {
@@ -91,15 +89,18 @@ export function UserAdminPage({
       ["用户", overview.totals.users],
       ["已绑定设备", overview.totals.devices],
       ["在线设备", overview.totals.online_devices],
-      ["本机设备", overview.totals.computers],
+      ["电脑", overview.totals.computers],
       ["浏览器", overview.totals.browsers],
     ] as const);
   return (
     <>
       <div class="page-title">
-        <h1>用户</h1>
+        <h1>实例管理</h1>
         <div class="actions">
-          <RefreshButton loading={loading} refresh={refresh} />
+          <button disabled={loading} onClick={() => void refresh()}>
+            <RefreshCw aria-hidden="true" />
+            {loading ? "刷新中…" : "刷新"}
+          </button>
           <button class="primary" onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" />
             创建用户
@@ -145,7 +146,7 @@ export function UserAdminPage({
                   </div>
                   <div class="instance-user-counts">
                     <span>
-                      本机设备 <strong>{user.computer_count}</strong>
+                      电脑 <strong>{user.computer_count}</strong>
                     </span>
                     <span>
                       浏览器 <strong>{user.browser_count}</strong>
@@ -171,7 +172,7 @@ export function UserAdminPage({
                         {user.devices.map((device) => (
                           <tr key={device.id}>
                             <td>{device.name}</td>
-                            <td>{deviceTypeLabel(device)}</td>
+                            <td>{device.kind === "computer" ? "电脑" : "浏览器"}</td>
                             <td>
                               <span class={`dot ${device.status}`} />{" "}
                               {device.status === "online" ? "在线" : "离线"}

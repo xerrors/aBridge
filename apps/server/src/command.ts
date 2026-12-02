@@ -48,36 +48,6 @@ export async function serverMain(args = process.argv.slice(2)): Promise<void> {
     dataDir = resolve(values["data-dir"] ?? defaultDataDirectory()),
     dbPath = resolve(values.db ?? process.env.ABRIDGE_DB ?? join(dataDir, "server", "server.db"));
 
-  if (command === "cloud-android") {
-    const [, action, ownerId, handsetId] = positionals;
-    if (
-      positionals.length !== 4 ||
-      !ownerId ||
-      !handsetId ||
-      (action !== "enroll" && action !== "provision" && action !== "status")
-    )
-      throw new Error(
-        "Usage: abridge cloud-android <enroll|provision|status> --db <file> -- <owner-id> <handset-id>",
-      );
-    if (!values.db) throw new Error("cloud-android requires an explicit --db for the development database");
-    await access(dbPath);
-    const { Store } = await import("./store.js");
-    const store = new Store(dbPath);
-    try {
-      if (action === "enroll") {
-        store.cloudAndroid.authorizeHandset(ownerId, handsetId);
-      } else {
-        const workspace =
-          action === "provision"
-            ? store.cloudAndroid.requestProvision(ownerId, handsetId)
-            : store.cloudAndroid.getForHandset(ownerId, handsetId);
-        console.log(JSON.stringify(workspace ?? null));
-      }
-    } finally {
-      store.close();
-    }
-    return;
-  }
   if (command !== "serve") throw new Error(`Unknown command: ${command}`);
   const { createServer } = await import("./server.js");
   const port = Number(values.port ?? process.env.ABRIDGE_PORT ?? 8765);
@@ -117,12 +87,10 @@ export async function serverMain(args = process.argv.slice(2)): Promise<void> {
       managedBrowserEnabled: process.env.ABRIDGE_MANAGED_BROWSER_ENABLED === "true",
     },
     adminToken: process.env.ABRIDGE_ADMIN_TOKEN,
-    taskWorkerKey: process.env.ABRIDGE_TASK_KEY,
     resetAdminToken: values["reset-admin-token"],
     host: values.host ?? process.env.ABRIDGE_HOST ?? "127.0.0.1",
     port,
     staticRoot,
-    controllerStaticRoot: process.env.ABRIDGE_CONTROLLER_WEB_ROOT,
     allowedHosts: split(values["allowed-hosts"] ?? process.env.ABRIDGE_ALLOWED_HOSTS),
     allowedOrigins: split(values["allowed-origins"] ?? process.env.ABRIDGE_ALLOWED_ORIGINS),
     publicOrigin: values["public-origin"] ?? process.env.ABRIDGE_PUBLIC_ORIGIN,
