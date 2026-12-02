@@ -44,13 +44,10 @@ jobs:
           node --import tsx tools/package-browser-client.ts
           version="${GITHUB_REF_NAME#v}"
           archive="abridge-client-browser-$version-linux.tar.gz"
-          installer="install-browser-client.sh"
-          cp -- ".local/release/browser-client/$archive" ".local/release/browser-client/$installer" dist/releases/
+          cp -- ".local/release/browser-client/$archive" dist/releases/
           cd dist/releases
           test "$(tar -xOf "$archive" abridge-client-browser/version)" = "$version"
-          bash -n "$installer"
           sha256sum -- "$archive" > "$archive.sha256"
-          sha256sum -- "$installer" > "$installer.sha256"
       - name: Build portable unsigned macOS candidate
         if: runner.os == 'macOS'
         run: npm run package:macos -- --reuse-build
@@ -86,12 +83,9 @@ jobs:
         run: |
           npm --prefix apps/android/ui ci --legacy-peer-deps --no-audit --no-fund
           apps/android/gradlew -p apps/android --no-daemon assembleRelease
-          apps/controller/gradlew -p apps/controller --no-daemon assembleRelease
           python3 -m venv "$RUNNER_TEMP/android-apk-build"
           "$RUNNER_TEMP/android-apk-build/bin/python" -m pip install -r tools/android-apk-requirements.txt
-          export ANDROID_APK_PYTHON="$RUNNER_TEMP/android-apk-build/bin/python"
-          bash tools/sign-android-release.sh abridge
-          bash tools/sign-android-release.sh aihome
+          ANDROID_APK_PYTHON="$RUNNER_TEMP/android-apk-build/bin/python" bash tools/sign-android-release.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: runner.os == 'Linux'
         with:
@@ -100,9 +94,7 @@ jobs:
             dist/releases/*.tgz
             dist/releases/abridge-browser-*.zip
             dist/releases/abridge-client-browser-*.tar.gz*
-            dist/releases/install-browser-client.sh*
             dist/releases/aBridge-*-android.apk
-            dist/releases/AIHome-*-android.apk
           if-no-files-found: error
           retention-days: 14
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -184,22 +176,20 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          assets=()
+          archives=()
           checksums=()
           for target in aarch64-unknown-linux-musl x86_64-unknown-linux-musl; do
             archive="abridge-client-$version-$target.tar.gz"
-            assets+=("$archive")
+            archives+=("$archive")
             checksums+=("$archive.sha256")
           done
           browser_archive="abridge-client-browser-$version-linux.tar.gz"
-          installer="install-browser-client.sh"
           mv -- "$GITHUB_WORKSPACE/release/$browser_archive" "$GITHUB_WORKSPACE/release/$browser_archive.sha256" .
-          mv -- "$GITHUB_WORKSPACE/release/$installer" "$GITHUB_WORKSPACE/release/$installer.sha256" .
-          assets+=("$browser_archive" "$installer")
-          checksums+=("$browser_archive.sha256" "$installer.sha256")
+          archives+=("$browser_archive")
+          checksums+=("$browser_archive.sha256")
           sha256sum --check --strict -- "${checksums[@]}"
-          cp -- "${assets[@]}" "$GITHUB_WORKSPACE/release/"
-          sha256sum -- "${assets[@]}" > "$GITHUB_WORKSPACE/release/SHA256SUMS"
+          cp -- "${archives[@]}" "$GITHUB_WORKSPACE/release/"
+          sha256sum -- "${archives[@]}" > "$GITHUB_WORKSPACE/release/SHA256SUMS"
       - name: Verify Windows release assets
         working-directory: release
         shell: bash

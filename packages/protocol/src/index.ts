@@ -55,10 +55,8 @@ export const adminOverviewSchema = z.object({
           id: z.string(),
           name: z.string(),
           kind: z.enum(["computer", "browser"]),
-          platform: deviceMetadataSchema.shape.platform,
           status: z.enum(["online", "offline"]),
           paused: z.boolean(),
-          chat_available: z.boolean(),
           last_seen: z.number().nullable(),
           created_at: z.number(),
         }),
@@ -744,7 +742,6 @@ export const deviceHelloSchema = z
     capabilities: z.record(z.string(), z.boolean()),
     paused: z.boolean(),
     interaction_state: deviceInteractionStateSchema.optional(),
-    task_session_ack: z.boolean().optional(),
     ...deviceMetadataSchema.shape,
   })
   .passthrough();
@@ -773,5 +770,3 @@ export { windowsShellRequestSchema, type WindowsShellRequest } from "./windows-s
 export type DesktopAccessibilityLimit = "time_budget";
 
 export { windowsComputerActionSchema, type WindowsComputerAction } from "./windows-computer.js";
-
-export * from "./tasks.js";

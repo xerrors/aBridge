@@ -1,6 +1,3 @@
-import { ControllerChat } from "./controller-chat.js";
-import { CloudAndroidStore, isCloudAndroidCarrier } from "./cloud-android-store.js";
-import { INSTANCE_ADMIN_ACTOR_ID, TaskStore } from "./task-store.js";
 import { createHash, createHmac, pbkdf2, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -19,7 +16,6 @@ import {
   type ManagedBrowserProvision,
   type PersonalBrowserProvision,
 } from "@abridge/protocol";
-import { GroupStore } from "./groups.js";
 import { validatePolicy } from "./policy.js";
 import {
   BridgeError,
@@ -113,10 +109,6 @@ export class Store {
   private readonly db: DatabaseSync;
   private readonly bootstrapKey = randomBytes(32);
   readonly path: string;
-  readonly cloudAndroid: CloudAndroidStore;
-  readonly tasks: TaskStore;
-  readonly controllerChat: ControllerChat;
-  readonly groups: GroupStore;
   constructor(path: string) {
     this.path = resolve(path);
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
@@ -129,10 +121,6 @@ export class Store {
       else if (version !== 6)
         throw new BridgeError("schema_mismatch", "Use a development database matching this version", 500);
 
-      this.cloudAndroid = new CloudAndroidStore(this.db);
-      this.groups = new GroupStore(this.db);
-      this.tasks = new TaskStore(this.db, this.path + ".task-images");
-      this.controllerChat = new ControllerChat(this.db, this.tasks);
       this.db.exec(MANAGED_BROWSER_SCHEMA);
       const columns = new Set(
         this.all<{ name: string }>("PRAGMA table_info(managed_browsers)").map(({ name }) => name),
@@ -157,9 +145,6 @@ export class Store {
   }
   close(): void {
     this.db.close();
-  }
-  isCloudAndroidCarrier(deviceId: string): boolean {
-    return isCloudAndroidCarrier(this.db, deviceId);
   }
   private transaction<T>(action: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -194,33 +179,14 @@ export class Store {
     return result;
   }
   users(): (User & { created_at: number })[] {
-    return this.all(
-      "SELECT id,username,created_at FROM users WHERE id != ? ORDER BY created_at DESC,id",
-      INSTANCE_ADMIN_ACTOR_ID,
-    );
+    return this.all("SELECT id,username,created_at FROM users ORDER BY created_at DESC,id");
   }
   activeDevices(): Device[] {
     return this.all("SELECT * FROM devices WHERE revoked_at IS NULL ORDER BY created_at DESC,id");
   }
-  /** Internal task actor: no password, login, external identity or device ownership. */
-  instanceAdminActor(): string {
-    this.run(
-      "INSERT OR IGNORE INTO users VALUES(?,?,NULL,NULL,?)",
-      INSTANCE_ADMIN_ACTOR_ID,
-      "__abridge_instance_admin__",
-      nowSeconds(),
-    );
-    return INSTANCE_ADMIN_ACTOR_ID;
-  }
   async createUser(username: string, password: string): Promise<User> {
     const normalized = username.trim().toLocaleLowerCase("und");
-    if (
-      normalized === "__abridge_instance_admin__" ||
-      !normalized ||
-      normalized.length > 80 ||
-      password.length < 12 ||
-      password.length > 1024
-    )
+    if (!normalized || normalized.length > 80 || password.length < 12 || password.length > 1024)
       throw new BridgeError(
         "invalid_account",
         "Username is required and password must contain 12–1024 characters",
@@ -241,11 +207,11 @@ export class Store {
     });
   }
   user(id: string): User | undefined {
-    return this.one("SELECT id,username FROM users WHERE id=? AND id != 'sys_instance_admin'", id);
+    return this.one("SELECT id,username FROM users WHERE id=?", id);
   }
   async verifyUser(username: string, password: string): Promise<User | undefined> {
     const row = this.one<User & { salt: string; password_hash: string }>(
-      "SELECT * FROM users WHERE username=? AND id != 'sys_instance_admin'",
+      "SELECT * FROM users WHERE username=?",
       username.trim().toLocaleLowerCase("und"),
     );
     const candidate = await derive(
@@ -968,7 +934,6 @@ export class Store {
         leaseUntil,
         nowSeconds(),
       );
-      this.tasks.recordSession(agentConnection.id, id);
       this.audit(agentConnection.owner_id, deviceId, agentConnection.id, null, "session_open", "active");
     });
     return this.session(id)!;
