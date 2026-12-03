@@ -8,6 +8,7 @@
   "dependencies": {
     "@tamagui/config": "3.3.3",
     "preact": "11.2.0",
+    "qr": "0.7.2",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-native-web": "0.21.1",
@@ -16,6 +17,7 @@
   "devDependencies": {
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
+    "terser": "5.51.4",
     "typescript": "5.9.3",
     "vite": "7.1.12"
   }

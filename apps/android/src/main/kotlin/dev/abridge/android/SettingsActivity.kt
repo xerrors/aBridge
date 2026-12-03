@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebMessage
 import android.webkit.WebMessagePort
 import android.webkit.WebResourceRequest
@@ -68,6 +70,7 @@ class SettingsActivity : Activity() {
     private val workspace by lazy { WorkspaceFiles(this) }
     private var webView: WebView? = null
     private var reply: WebMessagePort? = null
+    private var cameraRequest: PermissionRequest? = null
     private var httpDialog: AlertDialog? = null
     private val updates = Executors.newSingleThreadExecutor()
     private var unbindSequence = 0
@@ -96,6 +99,22 @@ class SettingsActivity : Activity() {
             javaScriptEnabled = true
             allowFileAccess = false
             allowContentAccess = false
+        }
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (!canGrantCamera(request) || cameraRequest != null) {
+                    request.deny()
+                } else if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                } else {
+                    cameraRequest = request
+                    requestPermissions(arrayOf(android.Manifest.permission.CAMERA), CAMERA_PERMISSION)
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (cameraRequest === request) cameraRequest = null
+            }
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
@@ -167,6 +186,25 @@ class SettingsActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == DIRECTORY_PICKER && resultCode == RESULT_OK && data != null) acceptDirectory(data)
+    }
+
+    private fun canGrantCamera(request: PermissionRequest) =
+        webView?.url == PAGE && request.origin.scheme == "https" && request.origin.encodedAuthority == ORIGIN_HOST &&
+            request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != CAMERA_PERMISSION) return
+        val request = cameraRequest ?: return
+        cameraRequest = null
+        if (grantResults.singleOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED && canGrantCamera(request)) {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+        } else request.deny()
+    }
+
+    override fun onStop() {
+        send(JSONObject().put("type", "stopScan"))
+        super.onStop()
     }
 
     private fun handle(request: JSONObject) {
@@ -262,6 +300,8 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cameraRequest?.deny()
+        cameraRequest = null
         updates.shutdownNow()
         httpDialog?.dismiss()
         httpDialog = null
@@ -392,6 +432,7 @@ class SettingsActivity : Activity() {
 
     private companion object {
         const val DIRECTORY_PICKER = 1
+        const val CAMERA_PERMISSION = 3
         const val ORIGIN_HOST = "appassets.androidplatform.net"
         const val ORIGIN = "https://$ORIGIN_HOST"
         const val PAGE = "$ORIGIN/assets/index.html"

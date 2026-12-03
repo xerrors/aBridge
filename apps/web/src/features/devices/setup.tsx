@@ -1,8 +1,9 @@
 import { ArrowLeft, ArrowRight, ArrowUpRight, ExternalLink, KeyRound, RefreshCw } from "lucide-preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { Capability, DeviceKind } from "@abridge/protocol";
 import { z } from "zod";
+import qrcode from "qrcode-generator";
 import { ActionButton, CopyButton } from "../../components/actions.js";
 import { Field, Form } from "../../components/forms.js";
 import { DeviceIcon, platformLabels } from "../../components/icons.js";
@@ -71,7 +72,7 @@ const clients: Record<
     },
     capabilities: ["screen", "input", "files"],
     tokenInstructions:
-      "在 Android App 中填写 HTTPS 服务地址和 Device Key，点击「绑定设备」。开启 aBridge 无障碍服务后，回到 App 点击「允许 Agent 操作」。",
+      "在 Android App 中填写服务地址，点击「扫码填写 Device Key」扫描下方生成的二维码，再点击「绑定设备」。也可以手动填写 Key。开启 aBridge 无障碍服务后，回到 App 点击「允许 Agent 操作」。",
   },
   browser: {
     kind: "browser",
@@ -86,6 +87,16 @@ const clients: Record<
       "在扩展面板的「绑定方式」中选择 Device Token，填入服务地址和凭证，再点击「验证并连接」。",
   },
 };
+
+function AndroidKeyQr({ deviceKey }: { deviceKey: string }) {
+  const image = useMemo(() => {
+    const code = qrcode(0, "M");
+    code.addData(deviceKey);
+    code.make();
+    return code.createDataURL(5);
+  }, [deviceKey]);
+  return <img src={image} alt="Android Device Key 二维码" />;
+}
 
 export function DeviceSetupPage({
   devices,
@@ -231,7 +242,12 @@ export function DeviceSetupPage({
                   <>
                     {!revoked && (
                       <>
-                        <p class="small muted">凭证仅在这里显示一次。请复制到客户端。</p>
+                        <p class="small muted">
+                          {platform === "android"
+                            ? "凭证仅在这里显示一次。请扫码或复制到客户端。"
+                            : "凭证仅在这里显示一次。请复制到客户端。"}
+                        </p>
+                        {platform === "android" && <AndroidKeyQr deviceKey={credential.key} />}
                         <div class="copy-field">
                           <input aria-label="设备凭证" ref={tokenField} readOnly value={credential.key} />
                           <CopyButton value={credential.key} run={run}>

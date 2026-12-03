@@ -10,7 +10,9 @@ retains the Cua Driver native library and its MIT notice; it includes no Node.js
 | Fastify and its official static/WebSocket plugins | HTTP and device connections                               | MIT                                                                     |
 | Model Context Protocol TypeScript SDK v2          | MCP server and Node transport                             | Apache-2.0, with retained MIT transition notices in the package LICENSE |
 | openid-client / oauth4webapi / jose               | OIDC login, token verification and JWKS                   | MIT                                                                     |
+| qr (paulmillr-qr)                                 | On-device QR decoding for Android                         | MIT OR Apache-2.0                                                       |
 | Preact                                            | Bundled management console                                | MIT                                                                     |
+| qrcode-generator                                  | Android binding QR code in the management console         | MIT                                                                     |
 | Lucide Preact                                     | Bundled management console icons                          | ISC, with MIT notices for Feather-derived icons                         |
 | SVG Logos                                         | Chrome, Linux, Windows and Android SVG assets             | CC0-1.0; brand trademarks remain with their owners                      |
 | Finder icon                                       | macOS platform icon, Finder SVG supplied by the user      | Brand trademarks remain with their owners                               |
@@ -23,6 +25,7 @@ retains the Cua Driver native library and its MIT notice; it includes no Node.js
 
 Sources: [Fastify](https://github.com/fastify/fastify),
 [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk),
+[qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator),
 [Preact](https://github.com/preactjs/preact), [ws](https://github.com/websockets/ws),
 [Geist](https://github.com/vercel/geist-font),
 [Lucide](https://github.com/lucide-icons/lucide),
@@ -64,6 +67,30 @@ SOFTWARE.
 The MIT License (MIT)
 
 Copyright (c) 2015-present Jason Miller
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## qrcode-generator
+
+The MIT License (MIT)
+
+Copyright (c) 2009 Kazuhiko Arase
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

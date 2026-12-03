@@ -2,7 +2,7 @@
 
 The Android app supports Android 11 and later. Install the signed APK from GitHub Releases and use a Server version that supports Android devices. [GitHub Releases](https://github.com/xerrors/aBridge/releases/latest)
 
-Enter the Server address. For the standard aBridge Server, create an Android device in the management console and enter its Device Key. For a compatible server that accepts devices without credentials, leave **Device Key** empty. The app then omits the Authorization header. If the server rejects the connection, tap **填写 Device Key** to supply its key.
+Enter the Server address. For the standard aBridge Server, create an Android device in the management console and tap **扫码填写 Device Key** in the app. Allow camera access and scan the QR code shown with the new credential. The app reads the key locally. Review the Server address and tap **绑定设备** to confirm. You can also type or paste the key. For a compatible server that accepts devices without credentials, leave **Device Key** empty. The app then omits the Authorization header. If the server rejects the connection, tap **填写 Device Key** to supply its key.
 
 Enable the aBridge accessibility service in Android Settings. Choose the capabilities and working directory in **设置**, then tap **允许 Agent 操作**. Use **暂停 Agent 操作** to pause access while keeping the device connected.
 

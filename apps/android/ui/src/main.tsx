@@ -1,23 +1,12 @@
 import "./webview-compat";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import "./styles.css";
+import { scanDeviceKey } from "./scan-device-key";
 import { capabilityStatus, type Capability, type CapabilityState, connectionLabel } from "./capability-state";
 import { createRoot } from "react-dom/client";
 import type { defaultConfig } from "@tamagui/config/v6";
 import { selectionStyles } from "@tamagui/config/v6-base";
-import {
-  Button,
-  Dialog,
-  Input,
-  ListItem,
-  Separator,
-  Switch,
-  TamaguiProvider,
-  Text,
-  XStack,
-  YStack,
-  createTamagui,
-} from "tamagui";
+import { Button, Input, Separator, TamaguiProvider, Text, XStack, YStack, createTamagui } from "tamagui";
 
 // Vite embeds the upstream tokens and light theme family used by the app.
 declare const __ANDROID_TAMAGUI_CONFIG__: typeof defaultConfig;
@@ -44,6 +33,47 @@ const capabilities = [
   { key: "files", name: "文件读写" },
 ] as const;
 
+function DeviceRow({
+  title,
+  detail,
+  trailing,
+  variant = "settings",
+  onPress,
+  disabled,
+  label,
+}: {
+  title: string;
+  detail?: string;
+  trailing?: React.ReactNode;
+  variant?: "settings" | "capability" | "home";
+  onPress?: () => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const Row = onPress ? "button" : "div";
+  return (
+    <Row
+      className={`device-row device-row-${variant}`}
+      type={onPress ? "button" : undefined}
+      aria-label={label}
+      aria-disabled={disabled}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      <span className="device-row-text">
+        <span>{title}</span>
+        {detail && <span className="device-row-detail">{detail}</span>}
+      </span>
+      {trailing ??
+        (onPress && !disabled && (
+          <span className="device-row-chevron" aria-hidden>
+            ›
+          </span>
+        ))}
+    </Row>
+  );
+}
+
 function CapabilityRow({
   name,
   description,
@@ -56,38 +86,20 @@ function CapabilityRow({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <ListItem
-      title={
-        <Text color={ink} fontSize={15} fontWeight="600">
-          {name}
-        </Text>
-      }
-      subTitle={
-        <Text color={secondary} fontSize={12}>
-          {description}
-        </Text>
-      }
-      iconAfter={
-        <Switch
+    <DeviceRow
+      title={name}
+      detail={description}
+      variant="capability"
+      trailing={
+        <button
+          type="button"
+          className="capability-switch"
+          role="switch"
           aria-label={name}
-          checked={checked}
-          onCheckedChange={onChange}
-          width={46}
-          height={28}
-          padding={3}
-          justifyContent="center"
-          flexShrink={0}
-          backgroundColor={checked ? blue : "#E1E7EF"}
-          borderWidth={0}
-          borderRadius={99}
-        >
-          <Switch.Thumb width={22} height={22} borderRadius={11} backgroundColor={white} borderWidth={0} />
-        </Switch>
+          aria-checked={checked}
+          onClick={() => onChange(!checked)}
+        />
       }
-      minHeight={62}
-      paddingVertical={12}
-      paddingHorizontal={14}
-      backgroundColor={white}
     />
   );
 }
@@ -132,7 +144,7 @@ type Request =
 type Reply =
   | DeviceState
   | UpdateState
-  | { type: "bound" | "back" | "bindingCancelled" | "unbound" }
+  | { type: "bound" | "back" | "bindingCancelled" | "unbound" | "stopScan" }
   | { type: "error"; message: string };
 
 declare global {
@@ -159,6 +171,12 @@ function DeviceDialog({
   close: () => void;
   state: DeviceState;
 }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (panel && !element?.open) element?.showModal();
+    if (!panel && element?.open) element.close();
+  }, [panel]);
   const permissions = panel === "permissions";
   const confirming = panel === "unbind";
   function run(request: Request) {
@@ -166,65 +184,70 @@ function DeviceDialog({
     send(request);
   }
   return (
-    <Dialog modal open={panel !== null} onOpenChange={(open) => !open && close()}>
-      <Dialog.Portal>
-        <Dialog.Overlay backgroundColor="#17274455" />
-        <Dialog.Content
-          width="calc(100vw - 32px)"
-          maxWidth={440}
-          style={{
-            position: "fixed",
-            bottom: 16,
-            left: "50%",
-            transform: "translateX(-50%)",
-            overflowY: "auto",
-            maxHeight: "calc(100vh - 32px)",
-          }}
-          backgroundColor={white}
-          borderColor={line}
-          borderWidth={1}
-          borderRadius={18}
-          padding={17}
-          gap={12}
+    <dialog
+      ref={dialog}
+      className="device-dialog"
+      aria-labelledby="device-dialog-title"
+      aria-describedby="device-dialog-description"
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+      onClick={(event) => {
+        if (event.target !== event.currentTarget) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        )
+          close();
+      }}
+    >
+      <YStack gap={12}>
+        <Text id="device-dialog-title" color={ink} fontWeight="700" fontSize={20}>
+          {permissions ? "能力设置" : "解除本机绑定？"}
+        </Text>
+        <Text id="device-dialog-description" color={secondary} fontSize={13}>
+          {permissions
+            ? "本机授权与生效状态"
+            : "此设备将立即停止接收 aBridge 操作。离线时还需在 Server 管理台撤销旧设备。"}
+        </Text>
+        {permissions ? (
+          <YStack borderWidth={1} borderColor={line} borderRadius={12} overflow="hidden">
+            {capabilities.map(({ key, name }) => (
+              <CapabilityRow
+                key={key}
+                name={name}
+                description={capabilityStatus(state, key) ?? "已生效"}
+                checked={state.enabledCapabilities.includes(key)}
+                onChange={(enabled) => send({ type: "capability", name: key, enabled })}
+              />
+            ))}
+          </YStack>
+        ) : (
+          <Button
+            height={44}
+            color="#A5262B"
+            backgroundColor="#FFF1F1"
+            onPress={() => run({ type: "unbind" })}
+          >
+            解除绑定
+          </Button>
+        )}
+        <Button
+          height={44}
+          borderWidth={0}
+          backgroundColor={neutral}
+          color={ink}
+          fontSize={14}
+          onPress={close}
         >
-          <Dialog.Title color={ink} fontWeight="700" fontSize={20}>
-            {permissions ? "能力设置" : "解除本机绑定？"}
-          </Dialog.Title>
-          <Dialog.Description color={secondary} fontSize={13}>
-            {permissions
-              ? "本机授权与生效状态"
-              : "此设备将立即停止接收 aBridge 操作。离线时还需在 Server 管理台撤销旧设备。"}
-          </Dialog.Description>
-          {permissions ? (
-            <YStack borderWidth={1} borderColor={line} borderRadius={12} overflow="hidden">
-              {capabilities.map(({ key, name }) => (
-                <CapabilityRow
-                  key={key}
-                  name={name}
-                  description={capabilityStatus(state, key) ?? "已生效"}
-                  checked={state.enabledCapabilities.includes(key)}
-                  onChange={(enabled) => send({ type: "capability", name: key, enabled })}
-                />
-              ))}
-            </YStack>
-          ) : (
-            <Button
-              height={44}
-              color="#A5262B"
-              backgroundColor="#FFF1F1"
-              onPress={() => run({ type: "unbind" })}
-            >
-              解除绑定
-            </Button>
-          )}
-          <Dialog.Close asChild>
-            <Button height={44} borderWidth={0} backgroundColor={neutral} color={ink} fontSize={14}>
-              {confirming ? "取消" : "完成"}
-            </Button>
-          </Dialog.Close>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog>
+          {confirming ? "取消" : "完成"}
+        </Button>
+      </YStack>
+    </dialog>
   );
 }
 
@@ -233,17 +256,37 @@ function BindingForm({
   editing,
   cancel,
   pending,
+  scanning,
+  setScanning,
   bind,
 }: {
   state: DeviceState;
   editing: boolean;
   cancel: () => void;
   pending: boolean;
+  scanning: boolean;
+  setScanning: (value: boolean) => void;
   bind: (address: string, key: string) => void;
 }) {
   const [address, setAddress] = useState(state.server);
   const [key, setKey] = useState("");
   const [validation, setValidation] = useState("");
+  const video = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    if (!scanning || !video.current) return;
+    return scanDeviceKey(
+      video.current,
+      (value) => {
+        setKey(value);
+        setValidation("");
+        setScanning(false);
+      },
+      (message) => {
+        setValidation(message);
+        setScanning(false);
+      },
+    );
+  }, [scanning, setScanning]);
   const cleartext = /^http:\/\//i.test(address.trim());
   function submit() {
     const cleanAddress = address.trim();
@@ -256,6 +299,22 @@ function BindingForm({
     (document.activeElement as HTMLElement | null)?.blur();
     bind(cleanAddress, cleanKey);
   }
+  if (scanning)
+    return (
+      <YStack gap={12}>
+        <Text color={ink}>请将管理台的设备凭证二维码对准相机</Text>
+        <video
+          ref={video}
+          muted
+          playsInline
+          aria-label="扫码取景框"
+          style={{ width: "100%", maxHeight: "60vh", background: "#171717" }}
+        />
+        <Button height={48} onPress={() => setScanning(false)}>
+          取消扫码
+        </Button>
+      </YStack>
+    );
   return (
     <YStack gap={12}>
       {!editing && (
@@ -306,9 +365,19 @@ function BindingForm({
         autoComplete="off"
         autoCapitalize="none"
         autoCorrect={false}
-        secureTextEntry
+        type="password"
         minHeight={48}
       />
+      <Button
+        height={48}
+        disabled={pending}
+        onPress={() => {
+          setValidation("");
+          setScanning(true);
+        }}
+      >
+        扫码填写 Device Key
+      </Button>
       {validation && (
         <Text color="#A5262B" aria-live="polite">
           {validation}
@@ -357,18 +426,7 @@ function SettingsRow({
   onPress?: () => void;
   disabled?: boolean;
 }) {
-  return (
-    <ListItem
-      title={title}
-      subTitle={detail}
-      minHeight={46}
-      borderRadius={12}
-      backgroundColor={white}
-      iconAfter={onPress && !disabled ? <Text color={blue}>›</Text> : undefined}
-      disabled={disabled}
-      onPress={onPress}
-    />
-  );
+  return <DeviceRow title={title} detail={detail} onPress={onPress} disabled={disabled} />;
 }
 
 function AccessScreen() {
@@ -378,11 +436,13 @@ function AccessScreen() {
   const [settings, setSettings] = useState(false);
   const [updatePage, setUpdatePage] = useState(false);
   const [update, setUpdate] = useState<UpdateState>({ type: "update", status: "idle" });
+  const [scanning, setScanning] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   function back() {
     setError("");
-    if (panel) setPanel(null);
+    if (scanning) setScanning(false);
+    else if (panel) setPanel(null);
     else if (editing) setEditing(false);
     else if (updatePage) setUpdatePage(false);
     else if (settings) setSettings(false);
@@ -411,6 +471,8 @@ function AccessScreen() {
         setSettings(false);
         setUpdatePage(false);
         setPanel(null);
+      } else if (message.type === "stopScan") {
+        setScanning(false);
       } else if (message.type === "bindingCancelled") {
         setPending(false);
       } else if (message.type === "error") {
@@ -424,7 +486,7 @@ function AccessScreen() {
     return () => {
       bridge.onmessage = null;
     };
-  }, [panel, editing, settings, updatePage]);
+  }, [panel, editing, settings, updatePage, scanning]);
 
   const allowed = state?.agentAllowed ?? false;
   const effective = state ? capabilities.filter(({ key }) => capabilityStatus(state, key) === null) : [];
@@ -484,7 +546,7 @@ function AccessScreen() {
             </Text>
           </XStack>
         )}
-        {state && !settings && !editing && (
+        {state && !settings && !editing && !scanning && (
           <Button
             aria-label="设置"
             height={44}
@@ -653,6 +715,8 @@ function AccessScreen() {
           state={state}
           editing={editing}
           pending={pending}
+          scanning={scanning}
+          setScanning={setScanning}
           cancel={() => {
             setEditing(false);
             setError("");
@@ -713,36 +777,18 @@ function AccessScreen() {
               {action}
             </Button>
           </YStack>
-          <ListItem
-            title={
-              <Text color={ink} fontSize={15} fontWeight="650">
-                Agent 能力
-              </Text>
+          <DeviceRow
+            title="Agent 能力"
+            detail={
+              effective.map(({ name }) => name).join("、") ||
+              (state.connection === "Online" ? "查看状态" : connectionLabel[state.connection])
             }
-            subTitle={
-              <Text color={secondary} fontSize={12}>
-                {effective.map(({ name }) => name).join("、") ||
-                  (state.connection === "Online" ? "查看状态" : connectionLabel[state.connection])}
-              </Text>
-            }
-            iconAfter={
-              <Text color={blue} fontWeight="600" fontSize={13}>
-                ›
-              </Text>
-            }
-            aria-label="设置 Agent 能力"
+            label="设置 Agent 能力"
+            variant="home"
             onPress={() => {
               setError("");
               setPanel("permissions");
             }}
-            minHeight={65}
-            marginTop={13}
-            paddingVertical={10}
-            paddingHorizontal={14}
-            borderWidth={1}
-            borderColor={line}
-            borderRadius={12}
-            backgroundColor={white}
           />
         </>
       )}
