@@ -37,6 +37,9 @@ func endpoint(name, value string) string {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		log.Fatalf("%s must be an HTTP(S) service URL", name)
 	}
+	if u.Scheme == "http" && !strings.EqualFold(u.Hostname(), "localhost") && !net.ParseIP(u.Hostname()).IsLoopback() {
+		log.Printf("Warning: %s uses unencrypted HTTP. Credentials and requests are sent without TLS.", name)
+	}
 	return value
 }
 
