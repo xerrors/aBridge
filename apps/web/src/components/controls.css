@@ -24,6 +24,11 @@ button {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 input,
 select,
@@ -37,7 +42,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 summary:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--primary);
 }
 button:disabled,
 button[aria-disabled="true"] {
@@ -59,6 +64,11 @@ button[aria-disabled="true"] {
   align-items: center;
   gap: 8px;
   text-decoration: none;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 button:hover {
   background: var(--subtle);
@@ -69,23 +79,24 @@ button[aria-disabled="true"]:hover {
 }
 button.primary:disabled:hover,
 button.primary[aria-disabled="true"]:hover {
-  background: var(--ink);
+  background: var(--primary);
 }
 .primary {
-  background: var(--ink);
-  border-color: var(--ink);
+  background: var(--primary);
+  border-color: var(--primary);
   color: white;
+  box-shadow: 0 2px 6px #0066dd4d;
 }
 .primary:hover {
-  background: #333333;
-  border-color: #333333;
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
 }
 .danger {
-  color: #b32c39;
+  color: var(--danger);
   border-color: #edc7cc;
 }
 .danger:hover {
-  background: #fff5f5;
+  background: var(--danger-soft);
   border-color: #d89099;
 }
 .text-button {
@@ -94,6 +105,9 @@ button.primary[aria-disabled="true"]:hover {
   color: var(--muted);
   padding: 6px 8px;
   min-height: 32px;
+}
+.text-button:hover {
+  color: var(--ink);
 }
 .brand {
   display: flex;
@@ -128,6 +142,7 @@ button.primary[aria-disabled="true"]:hover {
   border: 1px solid var(--line);
   border-radius: 8px;
   overflow: hidden;
+  box-shadow: var(--card-shadow);
 }
 .device-icon {
   display: grid;
@@ -135,8 +150,8 @@ button.primary[aria-disabled="true"]:hover {
   width: 42px;
   height: 42px;
   border: 0;
-  background: var(--canvas);
-  border-radius: 8px;
+  background: var(--subtle);
+  border-radius: 10px;
   color: var(--ink);
   flex-shrink: 0;
 }
@@ -166,7 +181,7 @@ button.primary[aria-disabled="true"]:hover {
   flex-shrink: 0;
 }
 .dot.online {
-  background: #0066dd;
+  background: var(--primary);
 }
 .dot.paused {
   background: #bb7510;
@@ -189,7 +204,7 @@ button.primary[aria-disabled="true"]:hover {
 }
 .cap.ready {
   color: #0058c2;
-  background: #edf4ff;
+  background: var(--primary-soft);
 }
 .actions {
   display: flex;
@@ -211,7 +226,7 @@ button.primary[aria-disabled="true"]:hover {
 .empty > svg {
   width: 42px;
   height: 42px;
-  color: #a3a3a3;
+  color: var(--scroll-thumb-hover);
 }
 .empty p {
   font-size: 14px;
@@ -247,6 +262,9 @@ button.primary[aria-disabled="true"]:hover {
   margin-top: 7px;
   height: 40px;
   padding: 0 12px;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .field textarea {
   width: 100%;
@@ -261,6 +279,17 @@ button.primary[aria-disabled="true"]:hover {
   display: block;
   margin-top: 7px;
   resize: vertical;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.field input:focus,
+.field textarea:focus,
+.select-control select:focus,
+.device-search input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-ring);
 }
 .select-control select {
   width: 100%;
@@ -277,10 +306,13 @@ button.primary[aria-disabled="true"]:hover {
   font-weight: 400;
   text-overflow: ellipsis;
   cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .error {
   font-size: 13px;
-  color: #b32c39;
+  color: var(--danger);
   margin: 12px 0;
   min-height: 0;
 }
@@ -293,7 +325,7 @@ button.primary[aria-disabled="true"]:hover {
   font-size: 13px;
 }
 .record-list th {
-  background: #fafafa;
+  background: #f6f8fb;
   color: var(--muted);
   font-weight: 500;
   padding: 13px 20px;
@@ -303,6 +335,12 @@ button.primary[aria-disabled="true"]:hover {
   padding: 17px 20px;
   border-top: 1px solid var(--line);
   vertical-align: top;
+}
+.record-list tbody tr {
+  transition: background-color 0.15s ease;
+}
+.record-list tbody tr:hover {
+  background: #f8fafd;
 }
 .record-list code {
   font-size: 12px;
@@ -315,26 +353,26 @@ button.primary[aria-disabled="true"]:hover {
   white-space: nowrap;
 }
 .state.executed {
-  color: #0066dd;
+  color: var(--primary);
 }
 .state.failed,
 .state.refused {
-  color: #b32c39;
+  color: var(--danger);
 }
 .state.outcome_unknown {
   color: #a06817;
 }
 dialog {
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 28px;
   width: min(540px, calc(100vw - 28px));
   max-height: calc(100dvh - 40px);
   color: var(--ink);
-  box-shadow: 0 16px 64px #0000001f;
+  box-shadow: 0 16px 64px #2b344529;
 }
 dialog::backdrop {
-  background: #00000066;
+  background: #1b243466;
 }
 dialog h2 {
   margin: 0;
@@ -434,6 +472,13 @@ dialog h2 {
   display: flex;
   align-items: center;
   justify-content: center;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+.connection-menu summary:hover {
+  background: var(--subtle);
+  color: var(--ink);
 }
 .connection-menu summary::-webkit-details-marker {
   display: none;
@@ -446,8 +491,8 @@ dialog h2 {
   padding: 5px;
   background: white;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: 0 8px 25px #00000014;
+  border-radius: 10px;
+  box-shadow: 0 8px 25px #2b34451f;
   z-index: 2;
 }
 .connection-menu button {
@@ -458,6 +503,12 @@ dialog h2 {
   text-align: left;
   font-size: 13px;
 }
+.connection-menu button.danger {
+  color: var(--danger);
+}
+.connection-menu button.danger:hover {
+  background: var(--danger-soft);
+}
 .inline-check {
   display: flex;
   align-items: center;
@@ -467,7 +518,7 @@ dialog h2 {
 }
 .inline-check input {
   margin: 0;
-  accent-color: var(--blue);
+  accent-color: var(--primary);
   width: 15px;
   height: 15px;
 }
@@ -490,7 +541,7 @@ dialog h2 {
 }
 .button.primary:hover,
 .button-link.primary:hover {
-  background: #333;
+  background: var(--primary-hover);
 }
 .truncate {
   overflow: hidden;
@@ -507,8 +558,8 @@ dialog h2 {
   font-size: 12px;
 }
 .status-badge.active {
-  color: var(--blue);
-  background: #edf4ff;
+  color: var(--primary);
+  background: var(--primary-soft);
   border-color: #dbe9fc;
 }
 .dialog-head + form .editor-section:first-child .field label {
@@ -548,7 +599,7 @@ dialog h2 {
   display: inline-flex;
   padding: 3px;
   border-radius: 6px;
-  background: #efefef;
+  background: var(--subtle);
   flex: none;
 }
 .segmented button {
@@ -563,6 +614,7 @@ dialog h2 {
   background: white;
   color: var(--ink);
   border-color: var(--line);
+  box-shadow: 0 1px 2px #2b344514;
 }
 .credential-saved {
   margin-top: 18px;
@@ -583,4 +635,48 @@ dialog h2 {
 .cap .lucide {
   width: 14px;
   height: 14px;
+}
+button.refresh-button {
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--primary-hover);
+  justify-content: center;
+  flex: none;
+}
+button.refresh-button:not(:disabled):hover {
+  background: var(--primary-soft);
+}
+button.refresh-button:disabled:hover {
+  background: transparent;
+}
+.refresh-button svg {
+  width: 20px;
+  height: 20px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .refresh-button[aria-busy="true"] svg {
+    animation: refresh-spin 1s linear infinite;
+  }
+}
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.metric-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  color: var(--primary-hover);
+  background: var(--primary-soft);
+}
+.metric-icon svg {
+  width: 20px;
+  height: 20px;
 }

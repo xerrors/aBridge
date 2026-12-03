@@ -1,18 +1,23 @@
 import { ChevronRight, Plus, Search } from "lucide-preact";
 import { useState } from "preact/hooks";
 import { type AgentConnectionView } from "@abridge/protocol";
-import type { Device } from "../../lib/types.js";
+import type { Device, RunAction } from "../../lib/types.js";
 import { Select } from "../../components/forms.js";
+import { RefreshButton } from "../../components/actions.js";
 import { connectionCapabilities } from "./policy.js";
 
 export function ConnectionsPage({
   connections,
   devices,
   create,
+  refresh,
+  run,
 }: {
   connections: AgentConnectionView[];
   devices: Device[];
   create: () => void;
+  refresh: () => Promise<void>;
+  run: RunAction;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("active");
@@ -27,12 +32,16 @@ export function ConnectionsPage({
     <>
       <div class="page-title">
         <div>
-          <h1>Agent 连接</h1>
+          <h1>授权 Agent</h1>
+          <p>Agent 通过连接访问你的设备</p>
         </div>
-        <button class="primary" onClick={create}>
-          <Plus aria-hidden="true" />
-          连接 Agent
-        </button>
+        <div class="actions">
+          <RefreshButton refresh={() => run(refresh)} />
+          <button class="primary" onClick={create}>
+            <Plus aria-hidden="true" />
+            授权 Agent
+          </button>
+        </div>
       </div>
       {connections.length > 0 && (
         <div class="device-toolbar">
@@ -57,7 +66,7 @@ export function ConnectionsPage({
           </Select>
         </div>
       )}
-      <section class="surface" aria-label="Agent 连接列表">
+      <section class="surface" aria-label="授权 Agent 列表">
         {filtered.length ? (
           <>
             <div class="list-heading connection-list-heading">
@@ -112,7 +121,7 @@ export function ConnectionsPage({
         ) : (
           <div class="empty">
             <div>
-              <h2>{connections.length ? "没有符合条件的连接" : "暂无 Agent 连接"}</h2>
+              <h2>{connections.length ? "没有符合条件的连接" : "暂无授权 Agent"}</h2>
             </div>
             {connections.length ? (
               <button
@@ -125,7 +134,7 @@ export function ConnectionsPage({
               </button>
             ) : (
               <button class="primary" onClick={create}>
-                连接 Agent
+                授权 Agent
               </button>
             )}
           </div>

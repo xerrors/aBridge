@@ -1,9 +1,8 @@
-import { RefreshCw } from "lucide-preact";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../../lib/api.js";
 import { activitySchema, type OperationSummary } from "@abridge/protocol";
 import type { ManagementData, RunAction } from "../../lib/types.js";
-import { ActionButton } from "../../components/actions.js";
+import { ActionButton, RefreshButton } from "../../components/actions.js";
 import { Select } from "../../components/forms.js";
 import { stateLabels } from "../../lib/labels.js";
 
@@ -137,15 +136,7 @@ export function ActivityPage({
     <>
       <div class="page-title">
         {deviceId || agentConnectionId ? <h2>操作记录</h2> : <h1>操作记录</h1>}
-        <ActionButton
-          icon={<RefreshCw aria-hidden="true" />}
-          action={reload}
-          run={run}
-          busyLabel="刷新中…"
-          disabled={pending}
-        >
-          {pending ? "刷新中…" : "刷新"}
-        </ActionButton>
+        <RefreshButton loading={pending} refresh={() => run(reload)} />
       </div>
       <div class="activity-filters" role="group" aria-label="筛选操作记录">
         {!deviceId && (

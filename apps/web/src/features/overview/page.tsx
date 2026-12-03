@@ -1,10 +1,19 @@
-import { ChevronRight, Plus } from "lucide-preact";
-import type { ManagementData } from "../../lib/types.js";
+import { ChevronRight, Link2, Monitor, Plus, Zap } from "lucide-preact";
+import type { ManagementData, RunAction } from "../../lib/types.js";
 import { DeviceIcon } from "../../components/icons.js";
+import { RefreshButton } from "../../components/actions.js";
 import { stateLabels } from "../../lib/labels.js";
 import { connectionCapabilities } from "../connections/policy.js";
 
-export function OverviewPage({ data }: { data: ManagementData }) {
+export function OverviewPage({
+  data,
+  refresh,
+  run,
+}: {
+  data: ManagementData;
+  refresh: () => Promise<void>;
+  run: RunAction;
+}) {
   const devices = data.devices.filter((device) => device.status !== "revoked");
   const connections = data.connections.filter(
     (connection) =>
@@ -23,28 +32,49 @@ export function OverviewPage({ data }: { data: ManagementData }) {
   return (
     <>
       <div class="page-title">
-        <h1>概览</h1>
-        <a class="button primary" href="#devices/new">
-          <Plus aria-hidden="true" />
-          添加设备
-        </a>
+        <div>
+          <h1>概览</h1>
+          <p>设备、连接与就绪状态一览</p>
+        </div>
+        <div class="actions">
+          <RefreshButton refresh={() => run(refresh)} />
+          <a class="button primary" href="#devices/new">
+            <Plus aria-hidden="true" />
+            添加设备
+          </a>
+        </div>
       </div>
-      <div class="overview-status">
-        <span>
-          <span class="dot online" />
-          {ready.length} 台就绪
-        </span>
-        <span>{devices.length} 台设备</span>
-        <span>{connections.length} 个有效连接</span>
+      <div class="overview-metrics">
+        <div class="metric-card">
+          <span class="metric-icon">
+            <Zap aria-hidden="true" />
+          </span>
+          <strong>{ready.length}</strong>
+          <span>就绪设备</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-icon">
+            <Monitor aria-hidden="true" />
+          </span>
+          <strong>{devices.length}</strong>
+          <span>已绑定设备</span>
+        </div>
+        <div class="metric-card">
+          <span class="metric-icon">
+            <Link2 aria-hidden="true" />
+          </span>
+          <strong>{connections.length}</strong>
+          <span>有效连接</span>
+        </div>
       </div>
       {!hasAccess && (
         <section class="next-action">
           <div>
             <span class="step-number">{devices.length ? "2" : "1"}</span>
-            <h2>{devices.length ? "连接你的 Agent" : "添加第一台设备"}</h2>
+            <h2>{devices.length ? "授权你的 Agent" : "添加第一台设备"}</h2>
           </div>
           <a class="button primary" href={devices.length ? "#connections/new" : "#devices/new"}>
-            {devices.length ? "创建连接" : "选择设备"}
+            {devices.length ? "授权 Agent" : "选择设备"}
           </a>
         </section>
       )}
@@ -79,8 +109,8 @@ export function OverviewPage({ data }: { data: ManagementData }) {
           </section>
           <section>
             <div class="section-heading">
-              <h2>Agent 连接</h2>
-              <a href="#connections/new" aria-label="创建 Agent 连接">
+              <h2>授权 Agent</h2>
+              <a href="#connections/new" aria-label="授权新 Agent">
                 <Plus aria-hidden="true" />
               </a>
             </div>

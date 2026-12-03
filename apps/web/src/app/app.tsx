@@ -1,6 +1,6 @@
 import { LayoutDashboard, Monitor, Link2, ListFilter, ShieldCheck } from "lucide-preact";
 import { VERSION } from "@abridge/protocol";
-import { useCallback, useEffect, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, objectResultSchema } from "../lib/api.js";
 import { Authentication, ExternalLogin } from "../features/auth/page.js";
 import { ActionMenu } from "../components/actions.js";
@@ -25,7 +25,7 @@ import { ConnectionCreatePage, ConnectionPage } from "../features/connections/pa
 const tabs: readonly [Tab, string][] = [
   ["overview", "概览"],
   ["devices", "设备"],
-  ["connections", "Agent 连接"],
+  ["connections", "授权 Agent"],
   ["activity", "操作记录"],
 ];
 function NavIcon({ name }: { name: Tab }) {
@@ -76,6 +76,25 @@ function ManagementApp() {
   const adminReady = admin.phase === "ready";
   const visibleTab =
     adminReady && (!userReady || tab === "admin") ? "admin" : tab === "admin" ? "overview" : tab;
+  const navRef = useRef<HTMLElement>(null);
+  const [indicator, setIndicator] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const update = () => {
+      const active = nav.querySelector<HTMLElement>('a[aria-current="page"]');
+      setIndicator(
+        active
+          ? { x: active.offsetLeft, y: active.offsetTop, w: active.offsetWidth, h: active.offsetHeight }
+          : null,
+      );
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(nav);
+    nav.querySelectorAll("a").forEach((link) => observer.observe(link));
+    return () => observer.disconnect();
+  }, [visibleTab, userReady, adminReady]);
   const [dialog, setDialog] = useState<ManagementDialog | null>(null);
   useEffect(() => {
     setDialog(null);
@@ -123,7 +142,18 @@ function ManagementApp() {
           <a class="brand-home" href={userReady ? "#overview" : "#admin"} aria-label="aBridge 管理台首页">
             <Brand />
           </a>
-          <nav class="side-nav" aria-label="主导航">
+          <nav class="side-nav" aria-label="主导航" ref={navRef}>
+            {indicator && (
+              <span
+                class="nav-indicator"
+                aria-hidden="true"
+                style={{
+                  width: `${indicator.w}px`,
+                  height: `${indicator.h}px`,
+                  transform: `translate(${indicator.x}px, ${indicator.y}px)`,
+                }}
+              />
+            )}
             {(userReady ? tabs : []).map(([key, label]) => (
               <a key={key} aria-current={visibleTab === key ? "page" : undefined} href={`#${key}`}>
                 <NavIcon name={key} />
@@ -138,34 +168,42 @@ function ManagementApp() {
             )}
           </nav>
           <div class="sidebar-bottom">
-            <span class="small muted">当前服务</span>
-            <span class="server-host" title={location.host}>
-              {location.host}
-            </span>
-            <span class="small muted">v{VERSION}</span>
+            <div class="sidebar-service">
+              <span class="small muted">当前服务</span>
+              <span class="server-host" title={location.host}>
+                {location.host}
+              </span>
+              <span class="small muted">v{VERSION}</span>
+            </div>
+            <ActionMenu
+              label="账户菜单"
+              trigger={
+                <>
+                  <span class="account-avatar" aria-hidden="true">
+                    {(userReady ? user.username : "管").slice(0, 1).toUpperCase()}
+                  </span>
+                  <span class="account-id">
+                    <span class="account-name">{userReady ? user.username : "实例管理员"}</span>
+                    {adminReady && userReady && <span class="instance-admin-label">实例管理员</span>}
+                  </span>
+                </>
+              }
+            >
+              {userReady ? (
+                <button onClick={() => run(logout)}>退出账户</button>
+              ) : (
+                <button onClick={() => setLoginDialog(true)}>登录账户</button>
+              )}
+              {adminReady && <button onClick={() => run(admin.logout)}>退出管理员</button>}
+            </ActionMenu>
           </div>
         </aside>
         <div class="workspace">
-          <header class="workspace-header">
-            <span>{tabs.find(([key]) => key === visibleTab)?.[1] ?? "实例管理"}</span>
-            <div class="account">
-              {userReady && <span class="account-name">{user.username}</span>}
-              {adminReady && <span class="instance-admin-label">实例管理员</span>}
-              <ActionMenu label="账户菜单">
-                {userReady ? (
-                  <button onClick={() => run(logout)}>退出账户</button>
-                ) : (
-                  <button onClick={() => setLoginDialog(true)}>登录账户</button>
-                )}
-                {adminReady && <button onClick={() => run(admin.logout)}>退出管理员</button>}
-              </ActionMenu>
-            </div>
-          </header>
           <main key={identityRevision} id="main" class="workspace-content" tabIndex={-1}>
             {visibleTab === "admin" ? (
               <InstanceAdminPage requireLogin={admin.requireLogin} notify={notify} />
             ) : visibleTab === "overview" ? (
-              <OverviewPage data={data} />
+              <OverviewPage data={data} refresh={refresh} run={run} />
             ) : visibleTab === "devices" && route.id === "new" ? (
               <DeviceSetupPage
                 key={route.section}
@@ -206,6 +244,7 @@ function ManagementApp() {
                 }}
                 mutate={mutate}
                 run={run}
+                refresh={refresh}
               />
             ) : visibleTab === "connections" && route.id === "new" ? (
               <ConnectionCreatePage
@@ -255,6 +294,8 @@ function ManagementApp() {
                 connections={data.connections}
                 devices={data.devices}
                 create={createConnection}
+                refresh={refresh}
+                run={run}
               />
             ) : (
               <ActivityPage data={data} refresh={refresh} run={run} />

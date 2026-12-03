@@ -51,6 +51,20 @@
   min-width: 0;
   padding: 20px;
   text-align: left;
+  white-space: normal;
+}
+.setup-options > button > span:not(.device-icon) {
+  flex: 1;
+  min-width: 0;
+}
+.setup-options > button > .lucide {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+.setup-options .device-icon {
+  flex: none;
 }
 .setup-options .small {
   display: block;
@@ -198,10 +212,12 @@
   height: 22px;
   display: grid;
   place-items: center;
-  color: var(--muted);
-  border: 1px solid #d8d8d8;
+  color: var(--primary-hover);
+  background: var(--primary-soft);
+  border: 1px solid #bcd6f7;
   border-radius: 50%;
   font-size: 11px;
+  font-weight: 600;
   flex: none;
 }
 .setup-step {
@@ -238,9 +254,9 @@
   gap: 8px;
 }
 .setup-methods button[aria-pressed="true"] {
-  color: var(--blue);
-  border-color: var(--blue);
-  background: #edf4ff;
+  color: var(--primary);
+  border-color: var(--primary);
+  background: var(--primary-soft);
 }
 .setup-address {
   display: grid;
@@ -325,11 +341,16 @@
   background: white;
   border: 1px solid var(--line);
   border-radius: 10px;
+  box-shadow: var(--card-shadow);
   padding: 24px 24px 0;
   min-width: 0;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 .device-card:hover {
-  border-color: #b7b7b7;
+  border-color: #c9d8f0;
+  box-shadow: 0 4px 14px #2b344514;
 }
 .device-card:focus-within {
   border-color: var(--blue);
@@ -404,4 +425,43 @@
 .device-card-footer button > .lucide {
   width: 13px;
   height: 13px;
+}
+@media (max-width: 820px) {
+  .device-toolbar {
+    flex-wrap: wrap;
+  }
+  .device-search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+  .device-toolbar .select-control {
+    flex: 1;
+  }
+  .device-grid {
+    grid-template-columns: 1fr;
+  }
+  .setup-options {
+    flex-direction: column;
+    width: 100%;
+  }
+  .setup-download {
+    justify-items: start;
+  }
+  .device-summary {
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .device-facts {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid var(--line);
+    padding-top: 20px;
+  }
+  .device-heading {
+    flex-wrap: wrap;
+  }
+  .copy-field:has(label) {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
 }

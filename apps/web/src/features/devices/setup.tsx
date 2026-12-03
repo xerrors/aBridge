@@ -278,7 +278,7 @@ export function DeviceSetupPage({
                             查看设备
                           </a>
                           <a class="button primary" href="#connections/new">
-                            连接 Agent
+                            授权 Agent
                           </a>
                         </div>
                       ) : revoked ? (

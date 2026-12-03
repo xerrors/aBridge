@@ -1,4 +1,4 @@
-import { ChevronDown, Copy } from "lucide-preact";
+import { ChevronDown, Copy, RefreshCw } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
@@ -106,7 +106,41 @@ export function CopyButton({
     </ActionButton>
   );
 }
-export function ActionMenu({ label, children }: { label: string; children: ComponentChildren }) {
+export function RefreshButton({ loading = false, refresh }: { loading?: boolean; refresh: () => void }) {
+  const [spin, setSpin] = useState(false);
+  useEffect(() => {
+    if (!spin) return;
+    const timer = setTimeout(() => setSpin(false), 600);
+    return () => clearTimeout(timer);
+  }, [spin]);
+  const busy = loading || spin;
+  const label = busy ? "刷新中…" : "刷新";
+  return (
+    <button
+      type="button"
+      class="refresh-button"
+      aria-label={label}
+      title={label}
+      aria-busy={busy}
+      disabled={busy}
+      onClick={() => {
+        setSpin(true);
+        refresh();
+      }}
+    >
+      <RefreshCw aria-hidden="true" />
+    </button>
+  );
+}
+export function ActionMenu({
+  label,
+  trigger,
+  children,
+}: {
+  label: string;
+  trigger?: ComponentChildren;
+  children: ComponentChildren;
+}) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
@@ -137,6 +171,7 @@ export function ActionMenu({ label, children }: { label: string; children: Compo
       }}
     >
       <summary aria-label={label}>
+        {trigger}
         <ChevronDown aria-hidden="true" />
       </summary>
       <div>{children}</div>

@@ -28,6 +28,13 @@ export function ExternalLogin() {
     </a>
   ) : null;
 }
+function LoginVisual() {
+  return (
+    <div class="login-visual" aria-hidden="true">
+      <img src="/static/login-bridge-studio.webp" alt="" />
+    </div>
+  );
+}
 export function Authentication({
   phase,
   notice,
@@ -48,19 +55,27 @@ export function Authentication({
     );
   return (
     <main class="login-wrap" id="main" tabIndex={-1}>
-      <div class="login-panel">
-        <Brand />
-        <h1>登录管理台</h1>
-        <ExternalLogin />
-        <Form label="登录" onSubmit={authenticate}>
-          <Field name="username" label="账户" />
-          <Field name="password" label="密码" type="password" minLength={1} passwordPurpose="current" />
-        </Form>
-        {notice && (
-          <p class="error" role="alert">
-            {notice}
-          </p>
-        )}
+      <div class="login-shell">
+        <LoginVisual />
+        <section class="login-form" aria-labelledby="login-title">
+          <div class="login-inner">
+            <Brand />
+            <div class="login-heading">
+              <h1 id="login-title">登录管理台</h1>
+              <p>管理你的设备、Agent 授权与操作记录</p>
+            </div>
+            <ExternalLogin />
+            <Form label="登录" onSubmit={authenticate}>
+              <Field name="username" label="账户" />
+              <Field name="password" label="密码" type="password" minLength={1} passwordPurpose="current" />
+            </Form>
+            {notice && (
+              <p class="error" role="alert">
+                {notice}
+              </p>
+            )}
+          </div>
+        </section>
       </div>
     </main>
   );
