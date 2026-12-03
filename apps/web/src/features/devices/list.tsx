@@ -75,7 +75,7 @@ export function DevicesPage({
           <p>管理已绑定的电脑与浏览器</p>
         </div>
         <div class="actions">
-          <RefreshButton refresh={() => run(refresh)} />
+          <RefreshButton refresh={refresh} run={run} />
           {visible.length > 0 && (
             <button class="primary" onClick={addDevice}>
               <Plus aria-hidden="true" />

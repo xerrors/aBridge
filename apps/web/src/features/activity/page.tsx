@@ -136,7 +136,7 @@ export function ActivityPage({
     <>
       <div class="page-title">
         {deviceId || agentConnectionId ? <h2>操作记录</h2> : <h1>操作记录</h1>}
-        <RefreshButton loading={pending} refresh={() => run(reload)} />
+        <RefreshButton loading={pending} refresh={reload} run={run} />
       </div>
       <div class="activity-filters" role="group" aria-label="筛选操作记录">
         {!deviceId && (

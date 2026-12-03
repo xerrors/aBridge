@@ -74,6 +74,7 @@ function ManagementApp() {
   const [loginDialog, setLoginDialog] = useState(false);
   const userReady = phase === "ready" && user !== null;
   const adminReady = admin.phase === "ready";
+  const showConsole = (userReady || adminReady) && admin.phase !== "loading";
   const visibleTab =
     adminReady && (!userReady || tab === "admin") ? "admin" : tab === "admin" ? "overview" : tab;
   const navRef = useRef<HTMLElement>(null);
@@ -94,7 +95,7 @@ function ManagementApp() {
     observer.observe(nav);
     nav.querySelectorAll("a").forEach((link) => observer.observe(link));
     return () => observer.disconnect();
-  }, [visibleTab, userReady, adminReady]);
+  }, [visibleTab, userReady, adminReady, showConsole]);
   const [dialog, setDialog] = useState<ManagementDialog | null>(null);
   useEffect(() => {
     setDialog(null);
@@ -127,7 +128,7 @@ function ManagementApp() {
   const createConnection = () => {
     location.hash = "connections/new";
   };
-  if ((!userReady && !adminReady) || admin.phase === "loading")
+  if (!showConsole)
     return (
       <Authentication
         phase={admin.phase === "loading" ? "loading" : phase}

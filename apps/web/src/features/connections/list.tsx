@@ -36,7 +36,7 @@ export function ConnectionsPage({
           <p>Agent 通过连接访问你的设备</p>
         </div>
         <div class="actions">
-          <RefreshButton refresh={() => run(refresh)} />
+          <RefreshButton refresh={refresh} run={run} />
           <button class="primary" onClick={create}>
             <Plus aria-hidden="true" />
             授权 Agent

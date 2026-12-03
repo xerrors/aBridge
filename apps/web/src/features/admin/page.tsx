@@ -98,7 +98,7 @@ export function InstanceAdminPage({
       <div class="page-title">
         <h1>实例管理</h1>
         <div class="actions">
-          <RefreshButton loading={loading} refresh={() => void refresh()} />
+          <RefreshButton loading={loading} refresh={refresh} run={(action) => void action()} />
           <button class="primary" onClick={() => setCreating(true)}>
             <Plus aria-hidden="true" />
             创建用户

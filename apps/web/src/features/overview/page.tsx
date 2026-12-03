@@ -37,7 +37,7 @@ export function OverviewPage({
           <p>设备、连接与就绪状态一览</p>
         </div>
         <div class="actions">
-          <RefreshButton refresh={() => run(refresh)} />
+          <RefreshButton refresh={refresh} run={run} />
           <a class="button primary" href="#devices/new">
             <Plus aria-hidden="true" />
             添加设备

@@ -645,6 +645,7 @@ button.refresh-button {
   background: transparent;
   color: var(--primary-hover);
   justify-content: center;
+  gap: 0;
   flex: none;
 }
 button.refresh-button:not(:disabled):hover {

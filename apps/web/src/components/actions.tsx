@@ -11,6 +11,7 @@ export function ActionButton({
   className,
   label,
   disabled = false,
+  loading = false,
   icon,
 }: {
   action: () => Promise<void>;
@@ -21,11 +22,13 @@ export function ActionButton({
   className?: string;
   label?: string;
   disabled?: boolean;
+  loading?: boolean;
   icon?: ComponentChildren;
 }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const pending = useRef(false);
+  const active = busy || loading;
   useEffect(() => {
     if (!done) return;
     const timer = setTimeout(() => setDone(false), 2500);
@@ -36,8 +39,9 @@ export function ActionButton({
       type="button"
       class={className}
       aria-label={label}
-      aria-busy={busy}
-      disabled={busy || disabled}
+      title={label}
+      aria-busy={active}
+      disabled={active || disabled}
       onClick={() => {
         if (pending.current) return;
         pending.current = true;
@@ -55,7 +59,7 @@ export function ActionButton({
       }}
     >
       {icon}
-      <span aria-live="polite">{busy ? busyLabel : done && successLabel ? successLabel : children}</span>
+      <span aria-live="polite">{active ? busyLabel : done && successLabel ? successLabel : children}</span>
     </button>
   );
 }
@@ -106,30 +110,27 @@ export function CopyButton({
     </ActionButton>
   );
 }
-export function RefreshButton({ loading = false, refresh }: { loading?: boolean; refresh: () => void }) {
-  const [spin, setSpin] = useState(false);
-  useEffect(() => {
-    if (!spin) return;
-    const timer = setTimeout(() => setSpin(false), 600);
-    return () => clearTimeout(timer);
-  }, [spin]);
-  const busy = loading || spin;
-  const label = busy ? "刷新中…" : "刷新";
+export function RefreshButton({
+  loading = false,
+  refresh,
+  run,
+}: {
+  loading?: boolean;
+  refresh: () => Promise<void>;
+  run: (action: () => Promise<void>) => void;
+}) {
   return (
-    <button
-      type="button"
-      class="refresh-button"
-      aria-label={label}
-      title={label}
-      aria-busy={busy}
-      disabled={busy}
-      onClick={() => {
-        setSpin(true);
-        refresh();
-      }}
+    <ActionButton
+      className="refresh-button"
+      label="刷新"
+      loading={loading}
+      action={refresh}
+      run={run}
+      busyLabel=""
+      icon={<RefreshCw aria-hidden="true" />}
     >
-      <RefreshCw aria-hidden="true" />
-    </button>
+      {null}
+    </ActionButton>
   );
 }
 export function ActionMenu({
