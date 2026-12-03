@@ -3,6 +3,7 @@ import { build, type Plugin } from "esbuild";
 import { desktopContract } from "@abridge/protocol/desktop-contract";
 import { buildNative } from "./build-native.js";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 const root = resolve(import.meta.dirname, ".."),
   out = join(root, "dist");
@@ -25,6 +26,15 @@ const workspaceSources: Plugin = {
         ? { contents: JSON.stringify({ version: packageInfo.version }), loader: "json" }
         : undefined,
     );
+  },
+};
+const webRequire = createRequire(join(root, "apps/web/package.json"));
+// Docs tooling hoists a second preact major at the root; icon libraries must
+// share the app's copy or their vnodes render as nothing.
+const appPreact: Plugin = {
+  name: "app-preact",
+  setup(builder) {
+    builder.onResolve({ filter: /^preact(?:\/|$)/ }, ({ path }) => ({ path: webRequire.resolve(path) }));
   },
 };
 await rm(out, { recursive: true, force: true });
@@ -52,7 +62,7 @@ await build({
   entryPoints: [join(root, "apps/web/src/app/main.tsx")],
   outfile: join(out, "server/web/app.js"),
   bundle: true,
-  plugins: [workspaceSources],
+  plugins: [workspaceSources, appPreact],
   platform: "browser",
   format: "esm",
   target: "es2022",
