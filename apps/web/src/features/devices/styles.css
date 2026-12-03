@@ -237,6 +237,20 @@
   flex-wrap: wrap;
   gap: 12px 24px;
 }
+.setup-download {
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+}
+.setup-download .small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.setup-download .small .lucide {
+  width: 13px;
+  height: 13px;
+}
 .setup-install p {
   margin-top: 4px;
 }

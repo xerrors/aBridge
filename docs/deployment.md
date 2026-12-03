@@ -42,6 +42,8 @@ node dist/server/cli.js --reset-admin-token
 
 默认状态目录在 macOS 为 `~/Library/Application Support/aBridge`，Linux 为 `$XDG_DATA_HOME/abridge` 或 `~/.local/share/abridge`，Windows 为 `%LOCALAPPDATA%/aBridge`。Server 数据库默认位于状态目录下 `server/server.db`。路径应位于持久磁盘，不放入 npm 临时执行缓存或临时目录。
 
+要让管理台「添加设备」的 Android 步骤直接下载 APK，把签名的 APK 放到数据库同级的 `downloads/abridge-android.apk`（默认即 `<状态目录>/server/downloads/abridge-android.apk`）。Server 通过 `/download/abridge-android.apk` 以附件形式提供该文件，替换文件后无需重启；文件不存在时页面回退到 GitHub 下载与构建说明链接。
+
 Server 还接受 `ABRIDGE_HOST`、`ABRIDGE_PORT`、`ABRIDGE_DB`、`ABRIDGE_PUBLIC_ORIGIN`、`ABRIDGE_ALLOWED_HOSTS`、`ABRIDGE_ALLOWED_ORIGINS`、`ABRIDGE_ADMIN_TOKEN`。提供同名 CLI 选项的配置以 CLI 为先，管理员 Token 只接受环境变量或持久文件。启动时的 `--help` 是选项的完整索引。
 
 ### 反向代理与网络
