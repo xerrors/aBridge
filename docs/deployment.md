@@ -219,9 +219,26 @@ npm run build
 
 ## 无头 Linux 浏览器客户端
 
-`abridge-client-browser` 是独立浏览器设备，只提供 `browser`。由 aBridge 打包业务启动器、Playwright 版本和同版本扩展。构建机器执行 `npm run package:browser-client`，取出 `.local/release/browser-client/abridge-client-browser-<版本>-linux.tar.gz`。
+`abridge-client-browser` 是独立浏览器设备，只提供 `browser`。GitHub Release 提供安装脚本和同版本客户端包。自动注册服务需要使用 systemd 的 Ubuntu 或 Debian amd64，以及能运行 `sudo` 的普通账号。
 
-在目标 Linux 上解包。当前已验证 Linux amd64，客户端要求 Python 3.10 或更新版本。管理员预装 Chromium 系统库与可信 CA；可使用发行物所钉住的 Playwright 执行 `python -m playwright install-deps chromium`。使用专用非 root 账户执行以下命令。在启用受限 user namespace 的发行版上，系统策略须允许此 Chromium 使用 user namespace 沙盒。Ubuntu AppArmor 可为实际安装路径上的受保护 Chromium 二进制设置单独的 `userns` 规则。
+先在管理台添加浏览器设备并生成 Browser Device Key。在 Linux 的交互终端运行：
+
+```sh
+curl -fsSL https://github.com/xerrors/aBridge/releases/latest/download/install-browser-client.sh | bash
+```
+
+脚本会询问 aBridge 的 HTTP 或 HTTPS 地址，校验该 Release 的包并安装 Chromium。使用远端 HTTP 时，脚本先显示明文传输提醒，确认后才隐藏输入设备凭证。通过 SSH 运行时使用 `ssh -t` 分配终端。也可以用 `bash -s -- http://bridge.example.com` 预填地址。
+
+绑定成功后，脚本注册并启动 `abridge-browser.service`，同时为当前账号开启 systemd linger。浏览器在退出 SSH 后继续运行，机器重启后按原绑定自动上线。再次安装沿用同一地址的设备和 Profile。脚本保留同名的自定义服务文件，并提示先由用户处理该文件。在管理台确认设备在线，将其加入所需的 Agent 连接并授予浏览器能力。
+
+```sh
+systemctl --user status abridge-browser.service
+journalctl --user -u abridge-browser.service --lines 50
+```
+
+客户端要求 Python 3.10+。在启用受限 user namespace 的发行版上，系统策略须允许此 Chromium 使用 user namespace 沙盒。Ubuntu AppArmor 可为实际安装路径上的 Chromium 二进制设置专用的 `userns` 规则。
+
+需要手动安装时，下载并校验 `abridge-client-browser-<版本>-linux.tar.gz`，解压后用普通账号运行以下命令。管理员可用发行物固定的 Playwright 执行 `python -m playwright install-deps chromium` 安装系统库。
 
 ```sh
 cd abridge-client-browser
@@ -232,13 +249,13 @@ python3 -m venv .venv
 .venv/bin/python -I ./abridge-client-browser run
 ```
 
-在管理台新建浏览器设备，生成 Browser Device Key，在 `bind` 提示中隐藏输入。然后将该设备加入需要控制它的 Agent 连接。`bind --stdin` 可经私有输入管道读取 Key。远端 HTTP 需要指定 `--allow-http`；回环可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态，aBridge 设备列表确认 WebSocket 在线。将前台 `run` 交给部署已有的进程管理器，重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
+手动运行 `bind` 时同样会提醒远端 HTTP 的风险。无人值守的 `bind --stdin` 可经私有输入管道读取 Key，并用 `--allow-http` 确认所填远端地址。回环 HTTP 可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态。手动安装可以将前台 `run` 交给现有进程管理器。重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
 
 ### 可选平台托管浏览器
 
 Server 启用平台委托并设置 `ABRIDGE_MANAGED_BROWSER_ENABLED=true` 后，受信平台可为工作负载登记浏览器。平台向 `GET /api/managed-browsers/status` 提交只读 JWT。首次安装、计划换绑或确认丢失本地绑定时，平台用当前登记版本签发 `POST /api/managed-browsers/provision` 的 JWT。Server 按发行方、客户端与主体登记专属浏览器设备，并维护递增的绑定版本。
 
-平台通过私有 stdin 将 `browser_origin`、`device_id`、`revision` 与首次绑定需要的 `bootstrap_token` 交给浏览器客户端的 `start`。客户端从同一公开 Origin 的 `/api/managed-browsers/redeem` 换取 Browser Device Key。客户端从已确认的 Profile 恢复时，交接只需要 Origin、设备 ID 和版本。来宾须能访问公开 Origin 的 HTTPS 与 WebSocket。HTTP 部署须在 Server 显式打开相应配置，并在交接中提供与 Origin 一致的 `http_confirmed_origin`。
+平台通过私有 stdin 将 `browser_origin`、`device_id`、`revision` 与首次绑定需要的 `bootstrap_token` 交给浏览器客户端的 `start`。客户端从同一公开 Origin 的 `/api/managed-browsers/redeem` 换取 Browser Device Key。客户端从已确认的 Profile 恢复时，交接只需要 Origin、设备 ID 和版本。来宾须能访问公开的 HTTP(S) Origin 及对应的 WS(S) 连接。HTTP 部署须在 Server 显式打开相应配置，并在交接中提供与 Origin 一致的 `http_confirmed_origin`。
 
 计划换绑使用 `replace: true`。换绑响应提供候选版本和票据，状态接口的 `binding` 继续报告当前安装，`replacement` 报告候选版本及其有效期。候选票据兑换出的 Key 可用于验证设备身份。新 Profile 保存凭据并通过 WebSocket 往返确认后，Server 才启用候选 Key、推进版本并结束旧会话。候选启动失败时，旧登记继续有效。有效期内可用当前版本及同一候选安装标识重新领票，新票据签发时上一轮候选 Key 即失效。
 
