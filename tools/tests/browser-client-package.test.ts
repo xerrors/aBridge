@@ -179,8 +179,55 @@ test(
   },
 );
 
-const launcherFixture = `import contextlib, json, os, pathlib, runpy, sys, time, types
-home = pathlib.Path(os.environ["ABRIDGE_BROWSER_HOME"])
+test("installer default profile uses the passwd account home instead of HOME", { skip: linuxOnly }, () => {
+  const source = readFileSync(join(root, "apps/browser-client", installer), "utf8");
+  const expected = execFileSync(
+    "/usr/bin/python3",
+    [
+      "-I",
+      "-c",
+      'import os, pathlib, pwd; print(pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser")',
+    ],
+    { encoding: "utf8" },
+  ).trim();
+  const result = spawnSync(
+    "bash",
+    [
+      "-c",
+      source.slice(0, source.lastIndexOf('\nmain "$@"')) +
+        '\nresolve_home /usr/bin/python3 "$FIXTURE_CONFIG" /fixture/nonexistent.service',
+    ],
+    {
+      env: {
+        ...process.env,
+        HOME: "/fixture/not-passwd-home",
+        ABRIDGE_BROWSER_HOME: undefined,
+        FIXTURE_CONFIG: "LoadState=not-found\nFragmentPath=\nEnvironment=",
+      },
+      encoding: "utf8",
+    },
+  );
+  succeeded(result);
+  assert.equal(result.stdout.trim(), expected);
+});
+
+const pythonFixture = `#!/usr/bin/python3
+import os, pwd, runpy, sys, types
+pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=os.environ["FIXTURE_ACCOUNT_HOME"])
+args = sys.argv[1:]
+assert args.pop(0) == "-I"
+if args[0] == "-c":
+    sys.argv = ["-c", *args[2:]]
+    exec(args[1])
+else:
+    sys.argv = args
+    runpy.run_path(args[0], run_name="__main__")
+`;
+
+const launcherFixture = `import contextlib, json, os, pathlib, pwd, runpy, sys, time, types
+pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=os.environ["FIXTURE_ACCOUNT_HOME"])
+home = pathlib.Path(os.environ.get("ABRIDGE_BROWSER_HOME") or pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser")
+home.mkdir(mode=0o700, parents=True, exist_ok=True)
 api = types.ModuleType("playwright.sync_api")
 api.Error = RuntimeError
 api.sync_playwright = None
@@ -226,12 +273,22 @@ except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
 `;
 
 const systemctlFixture = `#!/usr/bin/python3
-import fcntl, json, os, pathlib, subprocess, sys, time
-home = pathlib.Path(os.environ["ABRIDGE_BROWSER_HOME"])
+import fcntl, json, os, pathlib, shlex, subprocess, sys, time
+account = pathlib.Path(os.environ["FIXTURE_ACCOUNT"])
+state = account / "service-environment.json"
+environment = json.loads(state.read_text())
+service_env = dict(os.environ)
+service_env.pop("ABRIDGE_BROWSER_HOME", None)
+service_env.update(word.split("=", 1) for word in environment)
+home = pathlib.Path(service_env.get("ABRIDGE_BROWSER_HOME") or pathlib.Path(os.environ["FIXTURE_ACCOUNT_HOME"]) / ".local/state/abridge-client-browser")
 args = sys.argv[1:]
-with (home / "systemctl-events").open("a") as out: out.write(" ".join(args) + "\\n")
+with (account / "systemctl-events").open("a") as out: out.write(" ".join(args) + "\\n")
 service = "abridge-browser.service"
 unit = pathlib.Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user" / service
+def show_quote(word):
+    escaped = {chr(34), chr(92), chr(96), "$"}
+    if not any(char in escaped or char in " *?[]'()<>|&;!" for char in word): return word
+    return chr(34) + "".join((chr(92) if char in escaped else "") + char for char in word) + chr(34)
 if "show" in args:
     if "--property=Version" in args: print("fixture")
     else:
@@ -239,31 +296,38 @@ if "show" in args:
         print("LoadState=" + ("loaded" if fragment else "not-found"))
         print("FragmentPath=" + fragment)
         print("DropInPaths=" + os.environ.get("FIXTURE_DROPINS", ""))
+        if not os.environ.get("FIXTURE_ENVIRONMENT_MISSING"):
+            print("Environment=" + os.environ.get("FIXTURE_ENVIRONMENT_OUTPUT", " ".join(map(show_quote, environment)) if fragment else ""))
     sys.exit(0)
 if "is-active" in args: sys.exit(0 if os.environ.get("FIXTURE_ACTIVE") else 3)
 if "stop" in args:
     if os.environ.get("FIXTURE_SERVICE_STOP_FAIL"): sys.exit(1)
-    result = subprocess.run([sys.executable, "-I", os.environ["FIXTURE_CLIENT"], "stop"])
+    result = subprocess.run([sys.executable, "-I", os.environ["FIXTURE_CLIENT"], "stop"], env=service_env)
     if result.returncode == 0:
         # systemctl stop waits for process exit, unlike the launcher's socket acknowledgement.
         with (home / "profile.lock").open("a") as lock: fcntl.flock(lock, fcntl.LOCK_EX)
     sys.exit(result.returncode)
 if "restart" in args:
     if (home / "control.sock").exists():
-        subprocess.run([sys.executable, "-I", os.environ["FIXTURE_CLIENT"], "stop"], check=True)
+        subprocess.run([sys.executable, "-I", os.environ["FIXTURE_CLIENT"], "stop"], env=service_env, check=True)
         for _ in range(100):
             if not (home / "control.sock").exists(): break
             time.sleep(0.01)
         time.sleep(0.5)
     child = subprocess.Popen([sys.executable, "-I", os.environ["FIXTURE_CLIENT"], os.environ.get("FIXTURE_MODE", "run")],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=service_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         start_new_session=True, close_fds=True)
     for _ in range(100):
         if (home / "control.sock").exists(): sys.exit(0)
         if child.poll() is not None: sys.exit(1)
         time.sleep(0.02)
     sys.exit(1)
-if "daemon-reload" in args or "enable" in args: sys.exit(0)
+if "daemon-reload" in args:
+    environment = [word.replace("%%", "%") for line in unit.read_text().splitlines()
+                   if line.startswith("Environment=") for word in shlex.split(line[len("Environment="):])]
+    state.write_text(json.dumps(environment))
+    sys.exit(0)
+if "enable" in args: sys.exit(0)
 sys.exit("unexpected fixture systemctl command")
 `;
 
@@ -299,7 +363,7 @@ test(
   "installer binding lifecycle protects live profiles and custom services",
   { skip: linuxOnly || (process.getuid?.() === 0 && "Installer requires non-root") },
   async (t) => {
-    const directory = mkdtempSync(join(tmpdir(), "abridge-browser-installer-"));
+    const directory = mkdtempSync("/tmp/abridge-bi-");
     try {
       const generated = packageFixture(directory);
       const scenarios = [
@@ -307,6 +371,101 @@ test(
         { name: "existing stopped binding", bound: true, expected: 0 },
         { name: "existing ordinary running binding", running: true, expected: 0, stopped: true },
         { name: "existing installer service", running: true, managed: true, expected: 0 },
+        {
+          name: "custom home rerun without environment",
+          running: true,
+          managed: true,
+          omitHome: true,
+          expected: 0,
+        },
+        {
+          name: "explicit different home preserves service",
+          running: true,
+          managed: true,
+          differentHome: true,
+          expected: 1,
+        },
+        {
+          name: "revoked service with different home is untouched",
+          running: true,
+          revoked: true,
+          managed: true,
+          differentHome: true,
+          expected: 1,
+        },
+        {
+          name: "stopped service with different home is untouched",
+          bound: true,
+          managed: true,
+          differentHome: true,
+          expected: 1,
+        },
+        {
+          name: "default home first binding ignores HOME",
+          defaultHome: true,
+          omitHome: true,
+          expected: 0,
+          bind: true,
+        },
+        {
+          name: "default home rerun ignores HOME",
+          defaultHome: true,
+          omitHome: true,
+          running: true,
+          managed: true,
+          expected: 0,
+        },
+        {
+          name: "default home rejects explicit different directory",
+          defaultHome: true,
+          running: true,
+          managed: true,
+          differentHome: true,
+          expected: 1,
+        },
+        {
+          name: "space path matches managed home",
+          pathName: "state with spaces",
+          running: true,
+          managed: true,
+          expected: 0,
+        },
+        {
+          name: "percent specifiers stay literal",
+          pathName: "state-%h-%%",
+          running: true,
+          managed: true,
+          omitHome: true,
+          expected: 0,
+        },
+        {
+          name: "backslash and quotes stay literal",
+          pathName: 'state-\\\\quoted"',
+          running: true,
+          managed: true,
+          expected: 0,
+        },
+        {
+          name: "dollar and backtick escaping stays literal",
+          pathName: "state-\\\\$HOME-\\\\`value`",
+          running: true,
+          managed: true,
+          expected: 0,
+        },
+        {
+          name: "missing service environment is refused",
+          running: true,
+          managed: true,
+          missingEnvironment: true,
+          expected: 1,
+        },
+        {
+          name: "malformed service environment is refused",
+          running: true,
+          managed: true,
+          malformedEnvironment: true,
+          expected: 1,
+        },
         {
           name: "revoked ordinary process rebinds",
           running: true,
@@ -388,7 +547,11 @@ test(
       for (const [index, scenario] of scenarios.entries()) {
         await t.test(scenario.name, () => {
           const account = join(directory, `account-${index}`);
-          const home = join(account, "state");
+          const accountHome = join(account, "passwd-home");
+          const home = scenario.defaultHome
+            ? join(accountHome, ".local/state/abridge-client-browser")
+            : join(account, scenario.pathName ?? "state");
+          const targetHome = scenario.differentHome ? join(account, "different-state") : home;
           const config = join(account, "config");
           const bin = join(account, "bin");
           const install = join(account, `.local/lib/abridge-client-browser-${version}`);
@@ -397,7 +560,7 @@ test(
           put(client, launcherFixture, true);
           put(join(install, ".installed"), "");
           mkdirSync(join(install, ".venv/bin"), { recursive: true });
-          symlinkSync("/usr/bin/python3", join(install, ".venv/bin/python"));
+          put(join(install, ".venv/bin/python"), pythonFixture, true);
           put(join(bin, "systemctl"), systemctlFixture, true);
           put(
             join(bin, "sudo"),
@@ -407,22 +570,34 @@ test(
           put(join(bin, "uname"), '#!/usr/bin/python3\nprint("x86_64")\n', true);
           put(join(bin, "apt-get"), '#!/usr/bin/python3\nraise SystemExit("unexpected apt-get")\n', true);
           const unit = join(config, "systemd/user/abridge-browser.service");
-          if (scenario.managed || scenario.custom) put(unit, scenario.custom ? "# Custom service\n" : marker);
+          const environment = scenario.defaultHome ? [] : [`ABRIDGE_BROWSER_HOME=${home}`];
+          put(join(account, "service-environment.json"), JSON.stringify(environment));
+          const initialUnit = scenario.custom
+            ? "# Custom service\n"
+            : marker +
+              "[Service]\n" +
+              environment
+                .map((word) => `Environment=${JSON.stringify(word.replaceAll("%", "%%"))}\n`)
+                .join("");
+          if (scenario.managed || scenario.custom) put(unit, initialUnit);
           const initial = {
             ...binding,
             revision: scenario.platform ? 7 : 0,
             browser_origin: scenario.otherOrigin ? "https://other.fixture.invalid" : origin,
           };
-          const policy = { paused: true, capabilities: { browser: false } };
+          const policy = { paused: true, capabilities: { browser: false }, login: "fixture-session" };
           if (scenario.bound || scenario.running) {
             put(join(home, "binding.json"), JSON.stringify(initial));
             put(join(home, "profile.json"), JSON.stringify({ ...initial, ...policy, revoked: false }));
           }
-          const env = {
+          const env: NodeJS.ProcessEnv = {
             ...process.env,
             HOME: account,
             XDG_CONFIG_HOME: config,
-            ABRIDGE_BROWSER_HOME: home,
+            ABRIDGE_BROWSER_HOME: scenario.omitHome ? undefined : targetHome,
+            FIXTURE_ACCOUNT: account,
+            FIXTURE_ACCOUNT_HOME: accountHome,
+            FIXTURE_ENVIRONMENT_MISSING: scenario.missingEnvironment ? "1" : "",
             PATH: `${bin}:${process.env.PATH}`,
             FIXTURE_CLIENT: client,
             FIXTURE_LAUNCHER: join(root, "apps/browser-client/abridge-client-browser"),
@@ -434,6 +609,8 @@ test(
             FIXTURE_SERVICE_STOP_FAIL: scenario.serviceStopFail ? "1" : "",
             FIXTURE_KEY: scenario.invalidKey ? "bad-key" : "fixture-new-key",
           };
+          if (scenario.malformedEnvironment)
+            env.FIXTURE_ENVIRONMENT_OUTPUT = '"ABRIDGE_BROWSER_HOME=unterminated';
           try {
             if (scenario.running) {
               succeeded(shell("systemctl --user restart abridge-browser.service", account, env));
@@ -443,7 +620,11 @@ test(
             }
             // Start setup events are irrelevant to the installer assertions.
             put(join(home, "events"), "");
-            put(join(home, "systemctl-events"), "");
+            put(join(account, "systemctl-events"), "");
+            const profileBefore = existsSync(join(home, "profile.json"))
+              ? readFileSync(join(home, "profile.json"), "utf8")
+              : undefined;
+            const pidBefore = scenario.running ? readFileSync(join(home, "server.pid"), "utf8") : undefined;
             const result = spawnSync("/usr/bin/python3", ["-I", "-c", terminalFixture, generated, origin], {
               env,
               encoding: "utf8",
@@ -455,13 +636,27 @@ test(
               result.error?.message ?? result.stdout + result.stderr,
             );
             const events = readFileSync(join(home, "events"), "utf8").trim().split("\n");
-            const serviceEvents = readFileSync(join(home, "systemctl-events"), "utf8");
+            const serviceEvents = readFileSync(join(account, "systemctl-events"), "utf8");
             assert.equal(events.includes("bound-new-key"), scenario.bind ?? false);
             assert.equal(events.includes("bind"), (scenario.bind ?? false) || (scenario.invalidKey ?? false));
             if (scenario.bind && scenario.running) assert.ok(events.indexOf("stop") < events.indexOf("bind"));
             if (scenario.stopped) assert.ok(events.includes("stop"));
-            if (scenario.managed && scenario.revoked && !scenario.platform)
+            if (scenario.managed && scenario.revoked && !scenario.platform && !scenario.differentHome)
               assert.match(serviceEvents, /--user stop abridge-browser.service/);
+            if (scenario.differentHome || scenario.missingEnvironment || scenario.malformedEnvironment) {
+              assert.deepEqual(events, [""]);
+              assert.doesNotMatch(serviceEvents, /--user stop /);
+              assert.equal(readFileSync(unit, "utf8"), initialUnit);
+              assert.equal(readFileSync(join(home, "profile.json"), "utf8"), profileBefore);
+              if (scenario.differentHome) {
+                assert.match(result.stdout, /ABRIDGE_BROWSER_HOME 与已有服务的 Profile 不同/);
+                assert.ok(!existsSync(targetHome));
+              }
+              if (scenario.running) {
+                assert.equal(readFileSync(join(home, "server.pid"), "utf8"), pidBefore);
+                process.kill(Number(pidBefore), 0);
+              }
+            }
             if (scenario.expected === 0) {
               assert.match(result.stdout, /浏览器已上线/);
               assert.ok(existsSync(join(home, "control.sock")));
@@ -473,12 +668,13 @@ test(
                 const profile = JSON.parse(readFileSync(join(home, "profile.json"), "utf8")) as typeof policy;
                 assert.equal(profile.paused, true);
                 assert.deepEqual(profile.capabilities, policy.capabilities);
+                assert.equal(profile.login, policy.login);
               }
             } else {
               assert.doesNotMatch(serviceEvents, /--user (enable|restart|daemon-reload) /);
               if (!scenario.stopped && !scenario.serviceStopFail) {
                 assert.ok(!events.includes("stop"));
-                assert.ok(existsSync(join(home, "control.sock")));
+                assert.equal(existsSync(join(home, "control.sock")), scenario.running ?? false);
                 if (scenario.missingBinding) assert.ok(!existsSync(join(home, "binding.json")));
                 else assert.deepEqual(JSON.parse(readFileSync(join(home, "binding.json"), "utf8")), initial);
               }
@@ -488,8 +684,13 @@ test(
             }
           } finally {
             // Kill only the fixture process, then wait for its real profile flock before removing files.
-            if (existsSync(join(home, "server.pid"))) {
-              const pid = Number(readFileSync(join(home, "server.pid"), "utf8"));
+            for (const profileHome of new Set([
+              home,
+              targetHome,
+              join(accountHome, ".local/state/abridge-client-browser"),
+            ])) {
+              if (!existsSync(join(profileHome, "server.pid"))) continue;
+              const pid = Number(readFileSync(join(profileHome, "server.pid"), "utf8"));
               try {
                 process.kill(pid, "SIGTERM");
               } catch (error) {
@@ -501,7 +702,7 @@ test(
                   "-I",
                   "-c",
                   'import fcntl, pathlib, sys\nwith (pathlib.Path(sys.argv[1]) / "profile.lock").open("a") as lock: fcntl.flock(lock, fcntl.LOCK_EX)\n',
-                  home,
+                  profileHome,
                 ],
                 { timeout: 5_000 },
               );

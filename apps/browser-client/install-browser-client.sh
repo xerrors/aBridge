@@ -52,6 +52,40 @@ EOF
     )
 }
 
+resolve_home() {
+    # 使用已展开的服务环境锁定 Profile，避免重跑安装器时切换绑定目录。
+    "$1" -I -c '
+import os
+import pathlib
+import pwd
+import shlex
+import sys
+
+config = dict(line.split("=", 1) for line in sys.argv[1].splitlines() if "=" in line)
+default = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser"
+target = os.environ.get("ABRIDGE_BROWSER_HOME")
+home = pathlib.Path(target or default).resolve()
+if config.get("FragmentPath"):
+    if config.get("LoadState") != "loaded" or "Environment" not in config:
+        sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
+    try:
+        environment = dict(word.replace("\\$", "$").replace("\\`", "`").split("=", 1)
+                           for word in shlex.split(config["Environment"]))
+    except ValueError:
+        sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
+    existing = pathlib.Path(environment.get("ABRIDGE_BROWSER_HOME") or default)
+    if not existing.is_absolute():
+        sys.exit("已有服务的 Profile 不是绝对路径，未停止或替换服务。")
+    existing = existing.resolve()
+    if target is not None and home != existing:
+        sys.exit("ABRIDGE_BROWSER_HOME 与已有服务的 Profile 不同，未停止或替换服务；请使用原目录重试。")
+    home = existing
+elif pathlib.Path(sys.argv[2]).exists() or config.get("LoadState") != "not-found":
+    sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
+print(home)
+' "$2" "$3"
+}
+
 validate_binding() {
     "$1" -I -c '
 import json
@@ -194,7 +228,7 @@ main() {
         exit 1
     fi
     local service_config property value
-    if ! service_config=$(systemctl --user show --property=LoadState --property=FragmentPath --property=DropInPaths "$service"); then
+    if ! service_config=$(systemctl --user show --all --property=LoadState --property=FragmentPath --property=DropInPaths --property=Environment "$service"); then
         if [[ $service_config != *'LoadState=not-found'* ]]; then
             printf '%s\n' '无法核对已有用户服务，未停止或替换服务。' >&2
             exit 1
@@ -227,7 +261,8 @@ main() {
     fi
 
     local status state home prior
-    home=$("$python" -I -c 'import os, pathlib, pwd; print(os.environ.get("ABRIDGE_BROWSER_HOME") or pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser")')
+    home=$(resolve_home "$python" "$service_config" "$unit")
+    export ABRIDGE_BROWSER_HOME=$home
     # status 发现撤销会删除 binding.json；先保留地址/平台边界，避免误停托管实例。
     prior=$("$python" -I -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]) / "binding.json"; print(p.read_text() if p.exists() else "{}")' "$home")
     validate_binding "$python" "$prior" "$origin" >/dev/null
