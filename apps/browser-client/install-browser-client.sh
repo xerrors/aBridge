@@ -52,6 +52,83 @@ EOF
     )
 }
 
+validate_binding() {
+    "$1" -I -c '
+import json
+import sys
+
+binding = json.loads(sys.argv[1])
+if binding.get("revision"):
+    sys.exit("当前浏览器由平台托管，请使用普通 Linux 账号的独立绑定。")
+if binding.get("browser_origin") and binding["browser_origin"] != sys.argv[2]:
+    sys.exit("当前浏览器已绑定其他 aBridge 地址，请核对地址和运行账号。")
+print(binding.get("status", ""))
+' "$2" "$3"
+}
+
+validate_runtime() {
+    # unbound 回执不含平台版本；用同用户 socket 的真实进程确认只停止普通 run。
+    "$1" -I -c '
+import os
+import pathlib
+import socket
+import struct
+import sys
+
+with socket.socket(socket.AF_UNIX) as peer:
+    peer.settimeout(2)
+    try:
+        peer.connect(str(pathlib.Path(sys.argv[1]) / "control.sock"))
+    except (FileNotFoundError, ConnectionRefusedError):
+        sys.exit(0)
+    pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != os.getuid():
+        sys.exit("浏览器运行账号不匹配，未停止进程。")
+    process = pathlib.Path("/proc") / str(pid)
+    command = process.joinpath("cmdline").read_bytes().split(b"\0")
+    if command[-2] != b"run":
+        sys.exit("当前浏览器不是普通 run 实例，可能由平台托管；未停止进程。")
+    for line in process.joinpath("cgroup").read_text().splitlines():
+        groups = line.split(":", 2)[2].split("/")
+        manager = f"user@{uid}.service"
+        services = [group for group in groups if group.endswith(".service") and group != manager]
+        if services and (services != ["abridge-browser.service"] or manager not in groups or not pathlib.Path(sys.argv[2]).is_file()):
+            sys.exit("当前浏览器由自定义服务托管，请先自行停止；未停止进程。")
+' "$2" "$3"
+}
+
+wait_profile_released() {
+    local python=$1 home=$2
+    # stop 的 socket 回执先于监督进程退出；等待同一 flock，而不是删除锁文件。
+    "$python" -I -c '
+import fcntl
+import pathlib
+import sys
+import time
+
+with (pathlib.Path(sys.argv[1]) / "profile.lock").open("a") as lock:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                sys.exit("浏览器 Profile 仍被占用，未执行绑定或启动；请检查原进程后重试。")
+            time.sleep(0.1)
+' "$home"
+}
+
+stop_browser() {
+    local python=$1 client=$2 home=$3 unit=$4
+    validate_runtime "$python" "$home" "$unit"
+    if ! "$python" -I "$client" stop; then
+        printf '%s\n' '无法停止原浏览器，未执行绑定或启动；请检查原进程后重试。' >&2
+        return 1
+    fi
+    wait_profile_released "$python" "$home"
+}
+
 main() {
     if [[ ${1:-} == --help ]]; then
         usage
@@ -116,6 +193,20 @@ main() {
         printf '%s\n' '无法连接 systemd 用户管理器。请通过 SSH 直接登录普通用户后重试。' >&2
         exit 1
     fi
+    local service_config property value
+    if ! service_config=$(systemctl --user show --property=LoadState --property=FragmentPath --property=DropInPaths "$service"); then
+        if [[ $service_config != *'LoadState=not-found'* ]]; then
+            printf '%s\n' '无法核对已有用户服务，未停止或替换服务。' >&2
+            exit 1
+        fi
+    fi
+    while IFS='=' read -r property value; do
+        if [[ $property == FragmentPath && -n $value && ( $value != "$unit" || ! -f $unit ) ]] ||
+            [[ $property == DropInPaths && -n $value ]]; then
+            printf '%s\n' '已有自定义用户服务或覆盖配置，请先处理后再运行安装脚本。' >&2
+            exit 1
+        fi
+    done <<< "$service_config"
 
     if [[ ! -f "$install_dir/.installed" || ! -x "$python" || ! -x "$client" ]]; then
         sudo apt-get update
@@ -135,26 +226,32 @@ main() {
         touch "$install_dir/.installed"
     fi
 
-    local status state
+    local status state home prior
+    home=$("$python" -I -c 'import os, pathlib, pwd; print(os.environ.get("ABRIDGE_BROWSER_HOME") or pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser")')
+    # status 发现撤销会删除 binding.json；先保留地址/平台边界，避免误停托管实例。
+    prior=$("$python" -I -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]) / "binding.json"; print(p.read_text() if p.exists() else "{}")' "$home")
+    validate_binding "$python" "$prior" "$origin" >/dev/null
+    validate_runtime "$python" "$home" "$unit"
     status=$("$python" -I "$client" status)
-    state=$("$python" -I -c '
-import json
-import sys
-
-status = json.loads(sys.argv[1])
-if status["status"] != "unbound" and status["browser_origin"] != sys.argv[2]:
-    sys.exit("当前浏览器已绑定其他 aBridge 地址，请核对地址和运行账号。")
-if status.get("revision"):
-    sys.exit("当前浏览器由平台托管，请使用普通 Linux 账号的独立绑定。")
-print(status["status"])
-' "$status" "$origin")
+    state=$(validate_binding "$python" "$status" "$origin")
     if [[ $state == unbound ]]; then
-        "$python" -I "$client" bind --server "$origin" <&3
+        # systemd 必须先 stop，防止 Restart=on-failure 与新绑定争抢 Profile。
+        if [[ -f $unit ]]; then
+            if ! systemctl --user stop "$service"; then
+                printf '%s\n' '无法停止安装器托管服务，未执行绑定；请检查服务后重试。' >&2
+                return 1
+            fi
+        fi
+        stop_browser "$python" "$client" "$home" "$unit"
+        if ! "$python" -I "$client" bind --server "$origin" <&3; then
+            printf '%s\n' '绑定未完成，安装器未启动服务；请核对地址与 Key 后重试。' >&2
+            return 1
+        fi
     fi
 
     sudo loginctl enable-linger "$EUID"
     if [[ $state == running ]] && ! systemctl --user is-active --quiet "$service"; then
-        "$python" -I "$client" stop
+        stop_browser "$python" "$client" "$home" "$unit"
     fi
     install_service "$unit" "$python" "$client"
     systemctl --user daemon-reload
