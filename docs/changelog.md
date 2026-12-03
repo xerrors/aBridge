@@ -1,5 +1,23 @@
 # 变更记录
 
+## 0.5.4 — 正式发布（2026-12-03）
+
+### Android
+
+- 在管理台「设备 → 添加设备 → Android」生成设备凭证后，可用 App 的「扫码填写 Device Key」扫描二维码。扫码在手机本地完成，只填入 Key。核对服务器地址后，点击「绑定设备」即可。
+- 升级管理台和 Android 客户端即可使用扫码；已有绑定可直接沿用。相机不可用时仍可手动输入或粘贴凭证。
+
+### Linux 无头浏览器
+
+- 本版本基于主分支回退后的 0.5.2 源码。与 0.5.3 相比，安装入口恢复为下载并解压无头浏览器发行包，然后运行包内命令。[安装步骤](deployment.md#无头-linux-浏览器客户端)
+
+## 0.5.3 — 正式发布（2026-11-25）
+
+### 浏览器
+
+- GitHub Release 新增 `install-browser-client.sh`。Ubuntu 和 Debian amd64 用户可以通过 `curl | bash` 安装无头浏览器，从终端输入 Server 地址与 Browser Device Key。安装器校验同版本浏览器包的 SHA-256，安装匹配的 Chromium 后启动浏览器。[安装说明](https://github.com/xerrors/aBridge/blob/v0.5.3/docs/deployment.md#无头-linux-浏览器客户端)
+- 在同一 Linux 账号下安装后，已有设备可以沿用同一服务地址下的绑定与 Chromium Profile。
+
 ## 0.5.2 — 正式发布（2026-11-25）
 
 ### 浏览器
