@@ -59,7 +59,10 @@ export function ActionButton({
       }}
     >
       {icon}
-      <span aria-live="polite">{active ? busyLabel : done && successLabel ? successLabel : children}</span>
+      {/* 无可见文案时状态文本只供读屏使用，避免撑开图标按钮。 */}
+      <span class={children ? undefined : "sr-only"} aria-live="polite">
+        {active ? busyLabel : done && successLabel ? successLabel : children}
+      </span>
     </button>
   );
 }
@@ -126,7 +129,7 @@ export function RefreshButton({
       loading={loading}
       action={refresh}
       run={run}
-      busyLabel=""
+      busyLabel="刷新中…"
       icon={<RefreshCw aria-hidden="true" />}
     >
       {null}

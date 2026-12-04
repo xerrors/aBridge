@@ -213,7 +213,7 @@ export function DeviceSetupPage({
                     下载 Android APK
                   </a>
                   <a class="small" href={client.download.href} target="_blank" rel="noreferrer">
-                    浏览器下载与构建说明
+                    {client.download.label}
                     <ArrowUpRight aria-hidden="true" />
                   </a>
                 </div>

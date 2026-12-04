@@ -30,7 +30,7 @@
 }
 .instance-stats > div:first-child dd,
 .instance-online {
-  color: var(--blue);
+  color: var(--primary);
 }
 .instance-list-heading {
   padding: 22px 24px;
