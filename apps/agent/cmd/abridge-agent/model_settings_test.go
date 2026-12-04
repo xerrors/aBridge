@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"bytes"
+	"log"
+	"strings"
+	"testing"
+)
 
 func TestModelSettingsUsesSystemDeepSeekKeyOnlyForOfficialEndpoint(t *testing.T) {
 	env := map[string]string{"DEEPSEEK_API_KEY": "system-test-value"}
@@ -14,5 +19,29 @@ func TestModelSettingsUsesSystemDeepSeekKeyOnlyForOfficialEndpoint(t *testing.T)
 	_, _, key, err = modelSettings(get)
 	if err != nil || key != "" {
 		t.Fatal("custom model endpoint must require its own credentials")
+	}
+}
+
+func TestEndpointSupportsHTTPAndWarnsForRemoteCleartext(t *testing.T) {
+	for _, test := range []struct {
+		address string
+		warn    bool
+	}{
+		{"http://bridge.example:8765/mcp", true},
+		{"http://127.0.0.1:8765/mcp", false},
+		{"https://bridge.example/mcp", false},
+	} {
+		t.Run(test.address, func(t *testing.T) {
+			var stderr bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&stderr)
+			t.Cleanup(func() { log.SetOutput(previous) })
+			if endpoint("ABRIDGE_MCP_URL", test.address) != test.address {
+				t.Fatal("endpoint changed the configured address")
+			}
+			if strings.Contains(stderr.String(), "unencrypted HTTP") != test.warn {
+				t.Fatalf("unexpected transport warning: %q", stderr.String())
+			}
+		})
 	}
 }

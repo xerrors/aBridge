@@ -109,11 +109,11 @@ export function ConnectionCreatePage({
     <div class="task-page">
       <a class="device-back" href="#connections">
         <ArrowLeft aria-hidden="true" />
-        Agent 连接
+        授权 Agent
       </a>
       <div class="page-title">
         <div>
-          <h1>{created ? "将连接添加到 Agent" : "创建 Agent 连接"}</h1>
+          <h1>{created ? "将连接添加到 Agent" : "授权新 Agent"}</h1>
         </div>
       </div>
       <div class="connection-setup-layout">
@@ -223,7 +223,7 @@ export function ConnectionPage({
       <>
         <a class="device-back" href="#connections">
           <ArrowLeft aria-hidden="true" />
-          Agent 连接
+          授权 Agent
         </a>
         <section class="surface empty">
           <h1>找不到此连接</h1>
@@ -245,7 +245,7 @@ export function ConnectionPage({
     <>
       <a class="device-back" href="#connections">
         <ArrowLeft aria-hidden="true" />
-        Agent 连接
+        授权 Agent
       </a>
       <div class="page-title">
         <div>

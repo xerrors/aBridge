@@ -1,5 +1,5 @@
 import { CapabilityIcon, DeviceIcon } from "../../components/icons.js";
-import { ActionButton } from "../../components/actions.js";
+import { ActionButton, RefreshButton } from "../../components/actions.js";
 import { capabilityLabels, deviceScreenStatus, stateLabels } from "../../lib/labels.js";
 import { Select } from "../../components/forms.js";
 import { useState } from "preact/hooks";
@@ -37,12 +37,14 @@ export function DevicesPage({
   addBrowser,
   mutate,
   run,
+  refresh,
 }: {
   devices: Device[];
   addDevice: () => void;
   addBrowser: () => void;
   mutate: Mutate;
   run: RunAction;
+  refresh: () => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("all");
@@ -66,15 +68,21 @@ export function DevicesPage({
   return (
     <>
       <div class="page-title">
-        <h1>
-          我的设备<span class="count">{visible.length}</span>
-        </h1>
-        {visible.length > 0 && (
-          <button class="primary" onClick={addDevice}>
-            <Plus aria-hidden="true" />
-            添加设备
-          </button>
-        )}
+        <div>
+          <h1>
+            我的设备<span class="count">{visible.length}</span>
+          </h1>
+          <p>管理已绑定的电脑与浏览器</p>
+        </div>
+        <div class="actions">
+          <RefreshButton refresh={refresh} run={run} />
+          {visible.length > 0 && (
+            <button class="primary" onClick={addDevice}>
+              <Plus aria-hidden="true" />
+              添加设备
+            </button>
+          )}
+        </div>
       </div>
       {visible.length > 0 && (
         <div class="device-toolbar" role="group" aria-label="筛选设备">

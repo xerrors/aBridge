@@ -234,6 +234,8 @@ macOS App 包含 AppKit 主程序、Swift 设备客户端、更新器、共享�
 
 公网 HTTP 由用户显式确认具体 Origin；共享协议包负责地址规范化和确认匹配。确认写入成功绑定的本机配置，连接恢复时再次校验，浏览器 PKCE 状态与回调校验保持不变。HTTP 风险确认不代替 Server Host/Origin 访问校验，OIDC 的公网 HTTP 另由部署管理员通过 `--allow-insecure-http` / `ABRIDGE_ALLOW_INSECURE_HTTP=true` 显式开启。
 
+独立 Linux 无头浏览器的安装器绑定后把前台 `run` 交给 systemd 用户服务，并启用 linger。平台代理通过受信的来宾通道启动已有浏览器绑定，进程随来宾环境的生命周期运行。[无头浏览器部署](deployment.md#无头-linux-浏览器客户端)
+
 macOS 的设备进程使用系统 URLSession 连接用户指定的 Server。HTTPS、WSS 和回环连接由使用系统默认 ATS 策略的 `abridge-desktop` 处理。经 Origin 确认的远端 HTTP 和 WS 由单独签名的 `abridge-desktop-http` 处理，只有这个进程包含 ATS 例外。绑定和启动时，设备进程在连接前复核所选传输方式。更新器也使用系统默认的 ATS 策略。
 
 设备 WebSocket 握手的 HTTP 401/403 通常按连接错误重试。如果系统未提供握手响应或只返回普通 401，Mac 客户端会向同一 Server 发起有时限的 `GET /api/device` 验证。Server 收到并拒绝设备凭据时，HTTP 401 包含 `abridge-device-auth: invalid_device_key`。带这个标记的 401 和已建立连接收到的撤销消息会停止自动重连，直至重新绑定。反向代理需要传递设备请求的 Authorization 和 Server 的认证错误标记。

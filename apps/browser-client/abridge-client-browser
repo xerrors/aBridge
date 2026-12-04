@@ -25,6 +25,7 @@ from playwright.sync_api import Error, sync_playwright
 INSTALLATION = Path(__file__).resolve().parent
 MAX_MESSAGE = 8192
 FAILED = {"status": "failed"}
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 class BindingMissing(ValueError):
@@ -43,11 +44,28 @@ def valid_origin(origin: str, allow_http: bool = False) -> str:
         or origin != f"{url.scheme}://{authority}"
         or any(c.isspace() or c in "%\\@*" for c in host)
         or url.scheme not in {"https", "http"}
-        or (url.scheme == "http" and not allow_http and host not in {"localhost", "127.0.0.1", "::1"})
+        or (url.scheme == "http" and not allow_http and host not in LOOPBACK_HOSTS)
     ):
         raise ValueError("invalid server origin")
     if port == (443 if url.scheme == "https" else 80):
         return f"{url.scheme}://{address}"
+    return origin
+
+
+def bind_origin(server: str, *, private_stdin: bool, allow_http: bool) -> str:
+    """交互绑定先确认远端 HTTP，私有输入使用显式确认参数。"""
+    origin = valid_origin(server, allow_http=True)
+    url = urlsplit(origin)
+    if url.scheme != "http" or url.hostname in LOOPBACK_HOSTS:
+        return origin
+    print(f"HTTP 会明文传输设备凭证和操作数据：{origin}", file=sys.stderr)
+    if not allow_http:
+        if private_stdin or not sys.stdin.isatty():
+            sys.exit("请在交互终端确认，或为此地址显式指定 --allow-http。")
+        print("继续使用 HTTP？[y/N] ", end="", file=sys.stderr, flush=True)
+        answer = sys.stdin.readline(32)
+        if not answer.endswith("\n") or answer.strip().lower() not in {"y", "yes"}:
+            sys.exit("已取消 HTTP 绑定。")
     return origin
 
 
@@ -471,7 +489,7 @@ def main() -> None:
     if bundled_browser.exists():
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(bundled_browser)
     if args.action == "bind":
-        origin = valid_origin(args.server, args.allow_http)
+        origin = bind_origin(args.server, private_stdin=args.stdin, allow_http=args.allow_http)
         if not args.stdin and not sys.stdin.isatty():
             raise ValueError("binding requires a terminal or private stdin")
         key = sys.stdin.readline(MAX_MESSAGE).strip() if args.stdin else getpass.getpass("Browser Device Key: ")

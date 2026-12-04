@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import websocket from "@fastify/websocket";
 import staticFiles from "@fastify/static";
@@ -782,6 +782,24 @@ export async function createServer(config: ServerConfig) {
   }
   addSocket("/ws/device", "computer");
   addSocket("/ws/browser", "browser");
+  const androidApkPath = join(dirname(config.dbPath), "downloads", "abridge-android.apk");
+  app.route({
+    method: ["GET", "HEAD"],
+    url: "/download/abridge-android.apk",
+    handler: async (request, reply) => {
+      if (!existsSync(androidApkPath))
+        throw new BridgeError("not_found", "Android APK is not published on this server", 404);
+      reply.header("content-type", "application/vnd.android.package-archive");
+      reply.header("content-disposition", 'attachment; filename="abridge-android.apk"');
+      reply.header("cache-control", "private, no-store");
+      reply.header("x-content-type-options", "nosniff");
+      if (request.method === "HEAD") {
+        reply.header("content-length", statSync(androidApkPath).size);
+        return reply.send();
+      }
+      return reply.send(createReadStream(androidApkPath));
+    },
+  });
   if (config.staticRoot && existsSync(config.staticRoot)) {
     await app.register(staticFiles, {
       root: resolve(config.staticRoot),

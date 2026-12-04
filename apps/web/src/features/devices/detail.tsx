@@ -207,7 +207,7 @@ export function DevicePage({
               <section class="device-access">
                 <div class="section-heading">
                   <h2>授权的 Agent</h2>
-                  <a href="#connections/new">连接 Agent</a>
+                  <a href="#connections/new">授权 Agent</a>
                 </div>
                 <div class="access-list">
                   {data.connections

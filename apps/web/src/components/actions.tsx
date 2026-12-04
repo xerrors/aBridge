@@ -1,4 +1,4 @@
-import { ChevronDown, Copy } from "lucide-preact";
+import { ChevronDown, Copy, RefreshCw } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
@@ -11,6 +11,7 @@ export function ActionButton({
   className,
   label,
   disabled = false,
+  loading = false,
   icon,
 }: {
   action: () => Promise<void>;
@@ -21,11 +22,13 @@ export function ActionButton({
   className?: string;
   label?: string;
   disabled?: boolean;
+  loading?: boolean;
   icon?: ComponentChildren;
 }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const pending = useRef(false);
+  const active = busy || loading;
   useEffect(() => {
     if (!done) return;
     const timer = setTimeout(() => setDone(false), 2500);
@@ -36,8 +39,9 @@ export function ActionButton({
       type="button"
       class={className}
       aria-label={label}
-      aria-busy={busy}
-      disabled={busy || disabled}
+      title={label}
+      aria-busy={active}
+      disabled={active || disabled}
       onClick={() => {
         if (pending.current) return;
         pending.current = true;
@@ -55,7 +59,10 @@ export function ActionButton({
       }}
     >
       {icon}
-      <span aria-live="polite">{busy ? busyLabel : done && successLabel ? successLabel : children}</span>
+      {/* 无可见文案时状态文本只供读屏使用，避免撑开图标按钮。 */}
+      <span class={children ? undefined : "sr-only"} aria-live="polite">
+        {active ? busyLabel : done && successLabel ? successLabel : children}
+      </span>
     </button>
   );
 }
@@ -106,7 +113,38 @@ export function CopyButton({
     </ActionButton>
   );
 }
-export function ActionMenu({ label, children }: { label: string; children: ComponentChildren }) {
+export function RefreshButton({
+  loading = false,
+  refresh,
+  run,
+}: {
+  loading?: boolean;
+  refresh: () => Promise<void>;
+  run: (action: () => Promise<void>) => void;
+}) {
+  return (
+    <ActionButton
+      className="refresh-button"
+      label="刷新"
+      loading={loading}
+      action={refresh}
+      run={run}
+      busyLabel="刷新中…"
+      icon={<RefreshCw aria-hidden="true" />}
+    >
+      {null}
+    </ActionButton>
+  );
+}
+export function ActionMenu({
+  label,
+  trigger,
+  children,
+}: {
+  label: string;
+  trigger?: ComponentChildren;
+  children: ComponentChildren;
+}) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
@@ -137,6 +175,7 @@ export function ActionMenu({ label, children }: { label: string; children: Compo
       }}
     >
       <summary aria-label={label}>
+        {trigger}
         <ChevronDown aria-hidden="true" />
       </summary>
       <div>{children}</div>

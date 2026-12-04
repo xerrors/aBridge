@@ -1,5 +1,13 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, ExternalLink, KeyRound, RefreshCw } from "lucide-preact";
-import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Download,
+  ExternalLink,
+  KeyRound,
+  RefreshCw,
+} from "lucide-preact";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import type { Capability, DeviceKind } from "@abridge/protocol";
 import { z } from "zod";
@@ -72,7 +80,7 @@ const clients: Record<
     },
     capabilities: ["screen", "input", "files"],
     tokenInstructions:
-      "在 Android App 中填写服务地址，点击「扫码填写 Device Key」扫描下方生成的二维码，再点击「绑定设备」。也可以手动填写 Key。开启 aBridge 无障碍服务后，回到 App 点击「允许 Agent 操作」。",
+      "在 Android App 中填写 HTTP 或 HTTPS 服务地址，点击「扫码填写 Device Key」扫描下方生成的二维码，再点击「绑定设备」。也可以手动填写 Key。使用 HTTP 时需确认明文传输提示。开启 aBridge 无障碍服务后，回到 App 点击「允许 Agent 操作」。",
   },
   browser: {
     kind: "browser",
@@ -127,9 +135,21 @@ export function DeviceSetupPage({
     unknown: "设备连接状态未知。",
   };
   const tokenField = useRef<HTMLInputElement>(null);
-  const androidNeedsAddress =
-    platform === "android" &&
-    (location.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname));
+  const [apkAvailable, setApkAvailable] = useState(false);
+  useEffect(() => {
+    if (platform !== "android") return;
+    let active = true;
+    fetch("/download/abridge-android.apk", { method: "HEAD" })
+      .then((response) => {
+        if (active) setApkAvailable(response.ok);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [platform]);
+  const androidLoopback =
+    platform === "android" && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 
   useCredentialGuard(
     submitting || unsaved,
@@ -182,10 +202,27 @@ export function DeviceSetupPage({
                   </a>
                 )}
               </div>
-              <a class="button" href={client.download.href} target="_blank" rel="noreferrer">
-                {client.download.label}
-                <ArrowUpRight aria-hidden="true" />
-              </a>
+              {platform === "android" && apkAvailable ? (
+                <div class="setup-download">
+                  <a
+                    class="button primary"
+                    href="/download/abridge-android.apk"
+                    download="abridge-android.apk"
+                  >
+                    <Download aria-hidden="true" />
+                    下载 Android APK
+                  </a>
+                  <a class="small" href={client.download.href} target="_blank" rel="noreferrer">
+                    {client.download.label}
+                    <ArrowUpRight aria-hidden="true" />
+                  </a>
+                </div>
+              ) : (
+                <a class="button" href={client.download.href} target="_blank" rel="noreferrer">
+                  {client.download.label}
+                  <ArrowUpRight aria-hidden="true" />
+                </a>
+              )}
             </div>
           </div>
         </li>
@@ -210,21 +247,17 @@ export function DeviceSetupPage({
               </div>
             )}
             <div class="setup-address">
-              {androidNeedsAddress ? (
-                <>
-                  <span>服务地址</span>
-                  <p class="small muted">Android 真机请填写设备能访问的 HTTPS 服务地址。</p>
-                </>
-              ) : (
-                <>
-                  <label for="setup-server-address">服务地址</label>
-                  <div class="copy-field">
-                    <input id="setup-server-address" readOnly value={location.origin} />
-                    <CopyButton value={location.origin} run={run} className="secondary">
-                      复制地址
-                    </CopyButton>
-                  </div>
-                </>
+              <label for="setup-server-address">服务地址</label>
+              <div class="copy-field">
+                <input id="setup-server-address" readOnly value={location.origin} />
+                <CopyButton value={location.origin} run={run} className="secondary">
+                  复制地址
+                </CopyButton>
+              </div>
+              {androidLoopback && (
+                <p class="small muted">
+                  当前是本机回环地址，Android 真机请填写设备能访问的 HTTP 或 HTTPS 服务地址。
+                </p>
               )}
             </div>
             {method === "browser" ? (
@@ -278,7 +311,7 @@ export function DeviceSetupPage({
                             查看设备
                           </a>
                           <a class="button primary" href="#connections/new">
-                            连接 Agent
+                            授权 Agent
                           </a>
                         </div>
                       ) : revoked ? (
@@ -336,6 +369,11 @@ export function DeviceSetupPage({
                         )
                         .join("、")}
                     </p>
+                    {platform === "android" && (
+                      <p class="small muted">
+                        生成后此处会显示二维码，可用 Android App 的「扫码填写 Device Key」直接扫描。
+                      </p>
+                    )}
                   </Form>
                 )}
               </section>
