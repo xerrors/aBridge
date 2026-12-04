@@ -20,7 +20,9 @@ unit_quote() {
 }
 
 install_service() {
-    local unit=$1 python=$2 client=$3 temporary executable script variable assignment
+    local unit=$1 python=$2 client=$3
+    shift 3
+    local executable script assignment temporary
     executable=$(unit_quote "$python")
     script=$(unit_quote "$client")
     mkdir -p -- "${unit%/*}"
@@ -40,16 +42,40 @@ RestartSec=5
 UMask=0077
 EOF
             printf 'ExecStart=:%s -I %s run\n' "$executable" "$script"
-            for variable in ABRIDGE_BROWSER_HOME PLAYWRIGHT_BROWSERS_PATH XDG_CACHE_HOME; do
-                if [[ -v $variable ]]; then
-                    assignment=$(unit_quote "$variable=${!variable}")
-                    printf 'Environment=%s\n' "$assignment"
-                fi
+            for assignment in "$@"; do
+                assignment=$(unit_quote "$assignment")
+                printf 'Environment=%s\n' "$assignment"
             done
             printf '\n[Install]\nWantedBy=default.target\n'
         } > "$temporary"
         mv -fT -- "$temporary" "$unit"
     )
+}
+
+resolve_environment() {
+    # 重写 unit 时沿用既有服务与用户管理器的环境，避免重跑后 Chromium 路径或 Profile 丢失。
+    "$1" -I -c '
+import os
+import shlex
+import sys
+
+config = dict(line.split("=", 1) for line in sys.argv[1].splitlines() if "=" in line)
+manager = dict(line.split("=", 1) for line in sys.argv[2].splitlines() if "=" in line)
+existing = {}
+if config.get("FragmentPath") and "Environment" in config:
+    try:
+        existing = dict(word.replace("\\$", "$").replace("\\`", "`").split("=", 1)
+                        for word in shlex.split(config["Environment"]))
+    except ValueError:
+        existing = {}
+for name in ("ABRIDGE_BROWSER_HOME", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"):
+    value = existing.get(name) or manager.get(name) or os.environ.get(name)
+    if value is None:
+        continue
+    if not value.isprintable():
+        sys.exit("服务环境包含控制字符，未停止或替换服务。")
+    print(f"{name}={value}")
+' "$2" "$3"
 }
 
 resolve_home() {
@@ -62,6 +88,7 @@ import shlex
 import sys
 
 config = dict(line.split("=", 1) for line in sys.argv[1].splitlines() if "=" in line)
+manager = dict(line.split("=", 1) for line in sys.argv[3].splitlines() if "=" in line)
 default = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser"
 target = os.environ.get("ABRIDGE_BROWSER_HOME")
 home = pathlib.Path(target or default).resolve()
@@ -73,7 +100,8 @@ if config.get("FragmentPath"):
                            for word in shlex.split(config["Environment"]))
     except ValueError:
         sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
-    existing = pathlib.Path(environment.get("ABRIDGE_BROWSER_HOME") or default)
+    # unit 未定义时服务仍继承用户管理器环境，忽略它会孤立原 Profile。
+    existing = pathlib.Path(environment.get("ABRIDGE_BROWSER_HOME") or manager.get("ABRIDGE_BROWSER_HOME") or default)
     if not existing.is_absolute():
         sys.exit("已有服务的 Profile 不是绝对路径，未停止或替换服务。")
     existing = existing.resolve()
@@ -83,7 +111,7 @@ if config.get("FragmentPath"):
 elif pathlib.Path(sys.argv[2]).exists() or config.get("LoadState") != "not-found":
     sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
 print(home)
-' "$2" "$3"
+' "$2" "$3" "$4"
 }
 
 validate_binding() {
@@ -227,6 +255,10 @@ main() {
         printf '%s\n' '无法连接 systemd 用户管理器。请通过 SSH 直接登录普通用户后重试。' >&2
         exit 1
     fi
+    local manager_env=''
+    if ! manager_env=$(systemctl --user show-environment 2>/dev/null); then
+        manager_env=''
+    fi
     local service_config property value
     if ! service_config=$(systemctl --user show --all --property=LoadState --property=FragmentPath --property=DropInPaths --property=Environment "$service"); then
         if [[ $service_config != *'LoadState=not-found'* ]]; then
@@ -242,6 +274,10 @@ main() {
         fi
     done <<< "$service_config"
 
+    if ! python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+        printf '%s\n' '需要 3.10 或更高版本的系统 python3，请先安装或升级后重试。' >&2
+        exit 1
+    fi
     if [[ ! -f "$install_dir/.installed" || ! -x "$python" || ! -x "$client" ]]; then
         sudo apt-get update
         sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl python3-venv
@@ -260,14 +296,26 @@ main() {
         touch "$install_dir/.installed"
     fi
 
-    local status state home prior
-    home=$(resolve_home "$python" "$service_config" "$unit")
+    local status state home prior assignments assignment bound=false
+    home=$(resolve_home "$python" "$service_config" "$unit" "$manager_env")
     export ABRIDGE_BROWSER_HOME=$home
+    if ! assignments=$(resolve_environment "$python" "$service_config" "$manager_env"); then
+        return 1
+    fi
+    local -a environment=()
+    while IFS= read -r assignment; do
+        if [[ -n $assignment ]]; then
+            environment+=("$assignment")
+        fi
+    done <<< "$assignments"
     # status 发现撤销会删除 binding.json；先保留地址/平台边界，避免误停托管实例。
     prior=$("$python" -I -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]) / "binding.json"; print(p.read_text() if p.exists() else "{}")' "$home")
     validate_binding "$python" "$prior" "$origin" >/dev/null
     validate_runtime "$python" "$home" "$unit"
-    status=$("$python" -I "$client" status)
+    if ! status=$("$python" -I "$client" status); then
+        printf '%s\n' '无法读取浏览器绑定状态，未停止或替换服务。' >&2
+        return 1
+    fi
     state=$(validate_binding "$python" "$status" "$origin")
     if [[ $state == unbound ]]; then
         # systemd 必须先 stop，防止 Restart=on-failure 与新绑定争抢 Profile。
@@ -282,20 +330,42 @@ main() {
             printf '%s\n' '绑定未完成，安装器未启动服务；请核对地址与 Key 后重试。' >&2
             return 1
         fi
+        bound=true
     fi
 
     sudo loginctl enable-linger "$EUID"
     if [[ $state == running ]] && ! systemctl --user is-active --quiet "$service"; then
         stop_browser "$python" "$client" "$home" "$unit"
     fi
-    install_service "$unit" "$python" "$client"
+    install_service "$unit" "$python" "$client" "${environment[@]}"
     systemctl --user daemon-reload
     systemctl --user enable "$service"
     systemctl --user restart "$service"
     local attempt
     for (( attempt=0; attempt<30; attempt++ )); do
-        if status=$("$python" -I "$client" status 2>/dev/null) &&
-            "$python" -I -c 'import json, sys; sys.exit(not json.loads(sys.argv[1]).get("connected"))' "$status"; then
+        if ! status=$("$python" -I "$client" status 2>/dev/null); then
+            sleep 1
+            continue
+        fi
+        if ! state=$(validate_binding "$python" "$status" "$origin"); then
+            return 1
+        fi
+        if [[ $state == unbound && $bound == false ]]; then
+            # 运行中撤销会删除 binding.json；停服并等待真实锁释放后重新交互绑定。
+            if [[ -f $unit ]] && ! systemctl --user stop "$service"; then
+                printf '%s\n' '无法停止安装器托管服务，未执行绑定；请检查服务后重试。' >&2
+                return 1
+            fi
+            wait_profile_released "$python" "$home"
+            if ! "$python" -I "$client" bind --server "$origin" <&3; then
+                printf '%s\n' '绑定未完成，安装器未启动服务；请核对地址与 Key 后重试。' >&2
+                return 1
+            fi
+            bound=true
+            systemctl --user restart "$service"
+            continue
+        fi
+        if "$python" -I -c 'import json, sys; sys.exit(not json.loads(sys.argv[1]).get("connected"))' "$status"; then
             printf '%s\n' '浏览器已上线，后台服务已启用开机自启。'
             return
         fi
