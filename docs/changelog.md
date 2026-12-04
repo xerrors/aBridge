@@ -1,5 +1,34 @@
 # 变更记录
 
+## 0.5.5 — 正式发布（2026-12-04）
+
+### 管理台
+
+- 登录页增加配图与说明文字。
+- 侧栏「Agent 连接」改名为「授权 Agent」，选中指示器随导航滑动，并在首屏加载完成后立即定位到当前页。
+- 各页刷新按钮显示真实的进行中状态，完成后给出读屏可读的反馈。管理台打包固定使用应用自身的 preact 副本，图标库不再出现空渲染。
+- 「添加设备 → Android」在 Server 已发布 APK 时提供直接下载，否则回退到原有的下载与构建说明。服务地址始终可复制，通过回环地址访问时提示改用设备能访问的地址。
+
+### Server
+
+- 新增 `GET /download/abridge-android.apk`，从数据库同级的 `downloads/abridge-android.apk` 以附件形式提供签名 APK，替换文件后无需重启；未放置文件时返回 404。[部署说明](deployment.md)
+
+### Linux 无头浏览器
+
+- GitHub Release 提供 `install-browser-client.sh` 及其 `.sha256`。使用 systemd 的 Ubuntu 和 Debian amd64 用户可以在交互终端用 `curl | bash` 安装：脚本询问服务地址，校验同版本包的 SHA-256，安装 Chromium，并隐藏输入 Browser Device Key。绑定成功后注册并启动 `abridge-browser.service`，同时为当前账号开启 systemd linger，退出 SSH 后继续运行，机器重启后按原绑定自动上线。[安装步骤](deployment.md#无头-linux-浏览器客户端)
+- 再次运行脚本沿用同一地址的设备和 Profile；存在同名自定义服务文件时保留该文件，并提示先由用户处理。运行中撤销绑定后，脚本会停止服务、等待 Profile 释放并重新绑定。
+- 远端 HTTP 绑定前显示明文传输提醒，需要在交互终端确认，或用 `--allow-http` 显式确认；回环地址不受影响。
+
+### Agent 任务
+
+- Go Agent 的服务地址使用非回环 HTTP 时，启动日志提示凭据和请求以明文发送。
+
+### 升级
+
+- 没有破坏性变更。Server 继续使用 schema 6 和原数据目录，0.5.4 的设备绑定可直接沿用。
+- 要启用 Android 直接下载，把签名 APK 放到 `<状态目录>/server/downloads/abridge-android.apk`；不放置时页面保持原有下载链接。
+- 已按 0.5.4 手动运行无头浏览器的账号可以继续使用。重新运行安装脚本会接管为 systemd 用户服务，并沿用同一 Profile 与绑定。
+
 ## 0.5.4 — 正式发布（2026-12-03）
 
 ### Android
