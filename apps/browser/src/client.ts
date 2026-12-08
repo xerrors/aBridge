@@ -450,6 +450,7 @@ export class BrowserDeviceClient {
           "browser_wait",
           "browser_evaluate",
           "browser_locate_act",
+          "browser_state",
         ].includes(message.tool) ||
         !message.arguments ||
         typeof message.arguments !== "object" ||
@@ -512,15 +513,17 @@ export class BrowserDeviceClient {
       )
         throw fail("session_closed", "任务已停止");
       if (message.expires_at <= this.now() / 1000) throw fail("operation_expired", "操作开始期限已过");
-      if (!this.executingOperations.has(message.session_id))
-        this.executingOperations.set(message.session_id, id);
       const response = await this.bridge.dispatch({
         id,
         method: message.tool.slice(8),
         session_id: message.session_id,
         params: message.arguments,
         isCancelled: () => this.cancelledOperations.has(id),
-        onExecutionStart: () => this.executingOperations.set(message.session_id, id),
+        // A new admission takes ownership even if the previous receipt is still saving.
+        // Concurrent metadata reads never own the task tab.
+        onExecutionStart: () => {
+          if (message.tool !== "browser_state") this.executingOperations.set(message.session_id, id);
+        },
       });
       if (this.cancelledOperations.has(id) && !response.error && response.result?.executed !== true)
         throw fail("operation_cancelled", "操作已取消，结果未知；不会重放");

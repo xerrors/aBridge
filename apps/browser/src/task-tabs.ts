@@ -92,6 +92,8 @@ export interface TaskTab {
     frameSelector?: string;
   };
   denied?: boolean;
+  dialog?: { type: string; message: string; defaultPrompt?: string };
+  lastObservation?: { url: string; digest: string };
   creation?: Promise<void>;
   closing?: Promise<void>;
   attachAttempt?: AttachAttempt | null;
@@ -133,6 +135,15 @@ export function webURL(value: unknown) {
   }
   if (!["http:", "https:"].includes(url.protocol)) throw fail("invalid_url", "仅支持 HTTP 和 HTTPS 页面");
   return url.href;
+}
+/** A failure after input may have reached the page: keep the task tab and let the caller observe. */
+export function uncertainOutcome(caught: unknown) {
+  const cause = diagnostic(errorDetails(caught));
+  return Object.assign(fail("outcome_unknown", cause.message), {
+    status: "outcome_unknown" as const,
+    cause,
+    recovery: { action: "browser_observe" as const, task_tab: "open" as const },
+  });
 }
 export class TaskTabs {
   readonly chrome: typeof chrome;
@@ -257,6 +268,24 @@ export class TaskTabs {
         const contexts = this.contexts.get(source.tabId);
         for (const [frameId, contextId] of contexts ?? [])
           if (contextId === data?.executionContextId) contexts!.delete(frameId);
+      } else if (method === "Page.javascriptDialogOpening") {
+        const opened = params as { type?: unknown; message?: unknown; defaultPrompt?: unknown } | undefined;
+        for (const session of this.taskRecords.values()) {
+          if (session.tabId !== source.tabId) continue;
+          session.dialog = {
+            type: typeof opened?.type === "string" ? opened.type.slice(0, 40) : "",
+            message: typeof opened?.message === "string" ? opened.message.slice(0, 2000) : "",
+            ...(typeof opened?.defaultPrompt === "string"
+              ? { defaultPrompt: opened.defaultPrompt.slice(0, 2000) }
+              : {}),
+          };
+          // A modal dialog means the document is no longer what the model observed.
+          session.observation = null;
+          session.revision++;
+        }
+      } else if (method === "Page.javascriptDialogClosed") {
+        for (const session of this.taskRecords.values())
+          if (session.tabId === source.tabId) delete session.dialog;
       }
     };
     chrome.debugger.onEvent?.addListener(onEvent);
@@ -275,12 +304,13 @@ export class TaskTabs {
     method: M,
     params: Record<string, unknown> = {},
     deadline?: number,
+    onSubmit?: () => void,
   ): Promise<CdpResults[M]> {
     if (this.taskRecords.get(session.id) !== session) throw fail("session_closed", "任务已结束");
-    const result = await readBudget(
-      () => this.chrome.debugger.sendCommand({ tabId: session.tabId! }, method, params),
-      deadline,
-    );
+    const result = await readBudget(() => {
+      onSubmit?.();
+      return this.chrome.debugger.sendCommand({ tabId: session.tabId! }, method, params);
+    }, deadline);
     if (this.taskRecords.get(session.id) !== session) throw fail("session_closed", "任务已结束");
     return result as CdpResults[M];
   }
@@ -498,10 +528,23 @@ export class TaskTabs {
         if (isCancelled()) throw fail("operation_cancelled", "导航期间任务已取消；不要重放");
       } catch (caught) {
         session.busy = false;
-        throw await this.uncertainFailure(session, caught);
+        throw uncertainOutcome(caught);
       }
     }
     return session;
+  }
+  /** Best-effort current page identity for error bodies; never throws. */
+  async pageState(
+    session: TaskTab,
+    deadline?: number,
+  ): Promise<{ url?: string; title?: string } | undefined> {
+    if (session.tabId === null) return undefined;
+    try {
+      const tab = await readBudget(() => this.chrome.tabs.get(session.tabId!), deadline);
+      return { url: tab.url?.slice(0, 2000), title: tab.title?.slice(0, 200) };
+    } catch {
+      return undefined;
+    }
   }
   async uncertainFailure(session: TaskTab, caught: unknown, definite = false) {
     const cause = diagnostic(errorDetails(caught));

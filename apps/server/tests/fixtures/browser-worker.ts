@@ -71,6 +71,7 @@ export function browserWorkerFixture(
       },
     ],
   ]);
+  const releaseDialog = new Map<number, () => void>();
   const removed: number[] = [],
     attached: number[] = [],
     detached: number[] = [];
@@ -172,10 +173,13 @@ export function browserWorkerFixture(
         removed.push(id);
         tabs.delete(id);
         chrome.tabs.onRemoved.emit(id);
+        releaseDialog.get(id)?.();
+        releaseDialog.delete(id);
       },
     },
     debugger: {
       onDetach: event(),
+      onEvent: event(),
       async attach(target: { tabId: number }) {
         assert.notEqual(target.tabId, 1);
         attached.push(target.tabId);
@@ -188,6 +192,16 @@ export function browserWorkerFixture(
         if (!tab) throw Error("Missing task fixture");
         assert.notEqual(target.tabId, 1, "Personal tab must never be inspected");
         commands.push({ tabId: target.tabId, method, params });
+        if (method === "Runtime.evaluate" && params.expression === 'confirm("Fixture dialog")') {
+          chrome.debugger.onEvent.emit(target, "Page.javascriptDialogOpening", {
+            type: "confirm",
+            message: "Fixture dialog",
+          });
+          await new Promise<void>((resolve) => releaseDialog.set(target.tabId, resolve));
+          return {};
+        }
+        if (method === "Runtime.evaluate" && params.expression === '"x".repeat(30000)')
+          return { result: { value: "x".repeat(30000) } };
         if (method === "Runtime.evaluate")
           return {
             result: {

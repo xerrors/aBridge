@@ -207,6 +207,34 @@ test(
       ).length,
       1,
     );
+    const oversized = await tool<OperationResult>(
+      "browser_exec",
+      { session_id: a.id, code: `return await page.evaluate('"x".repeat(30000)');` },
+      true,
+    );
+    assert.equal(oversized.value.status, "failed");
+    assert.equal(oversized.value.error?.code, "result_too_large");
+    assert.equal((oversized.value.result.failed_step as JsonObject).status, "failed");
+    assert.ok(worker.tabs.has(aTab));
+
+    const blocked = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      wait_seconds: 0,
+      code: `return await page.evaluate('confirm("Fixture dialog")');`,
+    });
+    assert.equal(blocked.value.status, "dispatched");
+    await until(
+      () => worker!.commands.some(({ params }) => params.expression === 'confirm("Fixture dialog")'),
+      "script awaiting the dialog",
+    );
+    const commandCount = worker.commands.length;
+    const state = await tool<OperationResult>("browser_state", { session_id: a.id });
+    assert.equal(state.value.status, "executed");
+    assert.deepEqual(state.value.result.dialog, { type: "confirm", message: "Fixture dialog" });
+    assert.equal(state.value.result.observation_id, undefined);
+    assert.equal(worker.commands.length, commandCount);
+    assert.ok(worker.tabs.has(aTab));
+
     await tool("session_close", { session_id: a.id });
     await until(() => !worker!.tabs.has(aTab), "session A owned tab removal");
     assert.ok(worker.tabs.has(1));

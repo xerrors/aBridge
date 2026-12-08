@@ -15,6 +15,7 @@ import {
   browserReadSchema,
   browserWaitSchema,
   browserExecSchema,
+  browserStateSchema,
   commandExecuteSchema,
   filesListSchema,
   fileReadSchema,
@@ -32,7 +33,7 @@ const base = {
   operation_id: id
     .optional()
     .describe(
-      "Usually omit for a new operation. Returned IDs are op_ plus 8 Base64URL characters; reserve this format for server IDs. For retrying the same request in the same session, reuse the original key or returned operation_id. Keys are scoped to the session; query/cancel with the returned operation_id. Never replay an unknown side effect in a new session.",
+      "Usually omit; never invent one. To retry the same request in the same session, reuse the original key or the returned operation_id, which also queries or cancels it. Never replay an unknown side effect in a new session.",
     ),
 };
 const wait = z.number().finite().min(0).max(30).default(15);
@@ -255,7 +256,7 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "browser_observe",
-    "Refresh the current task tab. query is one case-insensitive substring or an array matching any substring in scanned loaded text/controls; zero matches do not establish that the page has no content. Use next_element_offset with the same query to page through controls in a fresh scan. Link target is the declared attribute. opened_tabs reports observed child tabs; use browser_open with the returned URL to navigate the task tab. References expire after 60s and actions/navigation.",
+    "Refresh the current task tab. query is one case-insensitive substring or an array matching any substring in scanned loaded text/controls; zero matches do not establish that the page has no content. Link target is the declared attribute. opened_tabs reports observed child tabs; use browser_open with the returned URL to navigate the task tab. References expire after 60s and actions/navigation. truncated means something was cut: text_truncated means the returned text excerpt was cut, and scan.text_limited means the page scan itself hit its cap.",
     browserObserveSchema.safeExtend(base),
     (a, signal) => exec("browser_observe", a, signal),
   );
@@ -278,8 +279,14 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
     (a, signal) => exec("browser_wait", a, signal),
   );
   register(
+    "browser_state",
+    "Read the current task tab's url, title, navigation_state, revision and any open JavaScript dialog, without scanning the page. It is safe to call while browser_exec is in progress. If an open dialog blocks the page, use session_close to end the session. It does not return text or elements, and it does not create or refresh an observation, so element references from an earlier browser_observe are unaffected. When observation_id is present, its expires_in tells you how many seconds the current references remain usable.",
+    browserStateSchema.safeExtend(base),
+    (a, signal) => exec("browser_state", a, signal),
+  );
+  register(
     "browser_exec",
-    'Run an async JavaScript function body for batch actions or custom extraction; use await and return a JSON value. page always addresses the current task tab; a clicked link\'s new tab is not automatically adopted. Native locator actions already scroll and check their target. For native actions use page.locator({within: css,role: role,name: exactAccessibleName}) to target a control within one container (within is optional). Locator actions accept a final options object with a browser_wait condition in verify, e.g. fill(text,{verify:{selector,state:"value",value}}). Inspect executed and verification.matched before another write. CSS locators also support read and waitFor. Available: page.goto(url), page.observe(options), page.locator(css).click({hold_ms:1500})/fill(text)/press(key)/select(values)/hover()/scroll(deltaY,deltaX), page.read({selector,mode: text or tables,snapshot_id,offset,limit}), page.wait({selector,text,state,timeout_ms}), page.evaluate(functionOrExpression,arg), and page.frameLocator(css) for a single same-origin iframe. IMPORTANT: window/document exist ONLY inside page.evaluate, e.g. return await page.evaluate(() => document.title). This code runs in isolated QuickJS, not in the page or Node. No setTimeout/setInterval in this outer runtime: prefer page.wait or locator.waitFor for conditions; use await page.sleep(ms) for a cancellable 0-10000 ms delay. click() is a normal native click; click({hold_ms:1500}) holds the native mouse button before release. DOM dispatchEvent is synthetic input, not a native gesture. An unsupported tool gesture does not prove the website lacks that gesture. Only JSON state persists across calls; local variables/functions do not. Await every browser call. Stable operation_id recovers without replay. After yielding use operation_status for that same operation; operation_cancel stops it. Failed code may have completed steps: inspect the page and steps_completed before continuing, never replay the whole batch blindly. Session close clears state.',
+    'Run an async JavaScript function body for batch actions or custom extraction. Copy session_id from session_open. wait_seconds accepts 0–30 (default 15). Use await and return a JSON value. page always addresses the current task tab; a clicked link\'s new tab is not automatically adopted. Native locator actions already scroll and check their target. For native actions use page.locator({within: css,role: role,name: exactAccessibleName}) to target a control within one container (within is optional). Locator actions accept a final options object with a browser_wait condition in verify, e.g. fill(text,{verify:{selector,state:"value",value}}). Inspect executed and verification.matched before another write. CSS locators also support read and waitFor. Available: page.goto(url), page.observe(options), page.locator(css).click({hold_ms:1500})/fill(text)/press(key)/select(values)/hover()/scroll(deltaY,deltaX), page.read({selector,mode: text or tables,snapshot_id,offset,limit}), page.wait({selector,text,state,timeout_ms}), page.evaluate(functionOrExpression,arg,{timeout_ms}), and page.frameLocator(css) for a single same-origin iframe. Each page.evaluate timeout is 1–20,000ms (default 10,000); allow enough time in the outer browser_exec timeout_ms for all steps. Keep each page.evaluate result within 24,000 JSON characters: project fields, paginate, or use page.read with a snapshot. result_too_large means that evaluation ran but its result could not be returned. For outcome_unknown or result_too_large, inspect browser_state or browser_observe before continuing. IMPORTANT: window/document exist ONLY inside page.evaluate, e.g. return await page.evaluate(() => document.title). This code runs in isolated QuickJS, not in the page or Node. No setTimeout/setInterval in this outer runtime: prefer page.wait or locator.waitFor for conditions; use await page.sleep(ms) for a cancellable 0-10000 ms delay. click() is a normal native click; click({hold_ms:1500}) holds the native mouse button before release. DOM dispatchEvent is synthetic input, not a native gesture. An unsupported tool gesture does not prove the website lacks that gesture. Only JSON state persists across calls; local variables/functions do not. Await every browser call. Stable operation_id recovers without replay. After yielding use operation_status for that same operation; operation_cancel stops it. Failed code may have completed steps: inspect the page and steps_completed before continuing, never replay the whole batch blindly. Session close clears state.',
     browserExecSchema.safeExtend({ ...base, wait_seconds: wait }),
     async (a, signal) => {
       const { session_id, operation_id, wait_seconds, ...args } = a;
@@ -320,7 +327,7 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "operation_status",
-    "Wait for an existing operation or page retained stdout/stderr, without executing it again. Copy next_output_offsets. Offsets count Unicode characters. Results expire after ten minutes.",
+    "Wait for an existing operation or page retained stdout/stderr, without executing it again. wait_seconds accepts 0–30 (default 15). Copy next_output_offsets. Offsets count Unicode characters. Results expire after ten minutes.",
     z
       .object({
         operation_id: id,

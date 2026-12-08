@@ -252,7 +252,7 @@ test("device names are editable by their account or device key while capabilitie
   }
 });
 
-test("real MCP + WebSocket: all 21 tools, direct shell result, idempotency, yielding, files and image blocks", async () => {
+test("real MCP + WebSocket: all 22 tools, direct shell result, idempotency, yielding, files and image blocks", async () => {
   const f = await fixture();
   try {
     const user = await f.store.createUser("owner", "test-password-long"),
@@ -306,7 +306,7 @@ test("real MCP + WebSocket: all 21 tools, direct shell result, idempotency, yiel
     const listed = (await list.json()) as {
       result: { tools: { name: string; inputSchema: unknown }[] };
     };
-    assert.equal(listed.result.tools.length, 21);
+    assert.equal(listed.result.tools.length, 22);
     const toolNames = listed.result.tools.map((tool) => tool.name);
     assert.ok(toolNames.includes("operation_status"));
     assert.ok(toolNames.includes("operation_cancel"));

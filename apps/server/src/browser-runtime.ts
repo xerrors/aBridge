@@ -193,9 +193,9 @@ export class BrowserRuntime {
           return Object.freeze({
             read: (options = {}) => invoke('read',scoped(options)),
             wait: (options = {}) => invoke('wait',scoped(options)),
-            evaluate: async (expression, arg) => {
+            evaluate: async (expression, arg, {timeout_ms} = {}) => {
               const source = typeof expression === 'function' ? '('+expression.toString()+')('+JSON.stringify(arg ?? null)+')' : expression;
-              return (await invoke('evaluate',scoped({expression:source}))).value;
+              return (await invoke('evaluate',scoped({expression:source,timeout_ms}))).value;
             },
             locator
           });
