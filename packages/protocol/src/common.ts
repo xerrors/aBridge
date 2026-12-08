@@ -32,7 +32,7 @@ export const deviceRecoverySchema = z.object({
 });
 export interface SessionErrorDetails {
   session?: SessionInfo;
-  sessions?: SessionInfo[];
+  input_occupied?: boolean;
   recovery?: z.infer<typeof deviceRecoverySchema>;
 }
 export const connectionLossSchema = z.object({

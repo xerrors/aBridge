@@ -29,7 +29,7 @@ import { BridgeError, object, type AgentConnection, type JsonObject } from "./ty
 
 const id = z.string().min(1).max(100);
 const base = {
-  session_id: id.describe("Copy the session ID exactly from session_open or device_get.sessions."),
+  session_id: id.describe("Use the session ID returned by session_open for the current task."),
   operation_id: id
     .optional()
     .describe(
@@ -177,7 +177,7 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   };
   register(
     "devices_list",
-    "List granted devices, available capabilities, available_tools and your active sessions. Select only tools available on the chosen device. Discovery does not renew sessions.",
+    "List granted devices, available capabilities, available_tools and desktop input occupancy. Select only tools available on the chosen device. Discovery does not renew sessions.",
     z.object({}).strict(),
     () => ({
       connection: control.connectionInfo(agentConnection),
@@ -186,13 +186,13 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "device_get",
-    "Read one granted device, its reported system details, and your active sessions. Reuse a listed session or explicitly close it to release input; discovery does not renew leases.",
+    "Read one granted device, its reported system details and whether an active session holds desktop input. Discovery does not renew leases.",
     z.object({ device_id: id }).strict(),
     (a) => control.deviceView(control.authorizedDevice(agentConnection, a.device_id), agentConnection, true),
   );
   register(
     "session_open",
-    "Open a capability-scoped session on an explicit device. A browser may reconnect within 15 seconds. Use available_tools for this session and obtain a new observation after opening it. Idle lease is 300 seconds, renewed by authorized operations and result queries. Read current session metadata in responses, not the initial deadline. On desktop_busy inspect device_get.sessions. Close it when finished.",
+    "Open a capability-scoped session on an explicit device. A browser may reconnect within 15 seconds. Use available_tools for this session and obtain a new observation after opening it. Idle lease is 300 seconds, renewed by authorized operations and result queries. Read current session metadata in responses, not the initial deadline. On desktop_busy, wait for input to be released or close your existing session if you have its ID. Close your session when finished.",
     z.object({ device_id: id, capabilities: z.array(capabilitySchema).min(1).max(5) }).strict(),
     async (a, signal) => {
       const session = await control.openSession(agentConnection, a.device_id, a.capabilities, signal);
@@ -214,7 +214,7 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "session_close",
-    "Close a session and its task tab, retaining Profile authorization and personal tabs.",
+    "Close the specified session. Releases its desktop input or removes its browser task tab.",
     z.object({ session_id: id }).strict(),
     (a) => control.closeSession(agentConnection, a.session_id),
   );
