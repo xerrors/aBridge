@@ -33,6 +33,9 @@ Agent 用 `devices_list` 找到浏览器设备，再用设备 ID 开启只请求
 | `browser_open`    | 导航自有任务页，并在同一次调用中返回有界页面观察      |
 | `browser_observe` | 刷新同一任务页，聚焦已加载文本或检查加载状态          |
 | `browser_act`     | 对当前观察的精确引用执行输入，默认等 2 秒后附带新观察 |
+| `browser_state`   | 读取任务页地址、标题、加载状态和对话框，保留观察引用  |
+
+`browser_exec` 运行期间也可调用 `browser_state`。JavaScript 对话框阻塞任务页时，可用 `session_close` 结束会话。
 
 `browser_act` 的外层参数 `wait_after_ms` 决定动作完成后、读取页面与截图前的等待时间，默认 `2000` 毫秒，可设 `0–10000` 的整数；例如 `3000` 等待 3 秒，`0` 立即观察。`observe_after=false` 不等待，单独的 `browser_open` 与 `browser_observe` 不新增固定等待。等待计入已有时间预算，可被取消或会话关闭打断；动作已经执行但后续观察失败时，只重新观察，不重复点击。
 
@@ -90,14 +93,14 @@ return { completed: state.completed };
 
 支持的页面接口：
 
-| 接口                                             | 行为                                                                          |
-| ------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `page.goto(url)` / `page.observe(options?)`      | 导航自有任务页或刷新观察                                                      |
-| `page.locator(css)`                              | 唯一 CSS 目标的 click/fill/press/select/hover/scroll/read/waitFor             |
-| `page.read(options?)`                            | 文本或表格快照，支持 selector、mode、snapshot_id、offset、limit               |
-| `page.wait(options)`                             | selector/text 的 visible/hidden/attached/detached，或 selector/value 的值等待 |
-| `page.evaluate(expressionOrFunction, argument?)` | 执行页面 JavaScript 并返回 JSON，函数参数需可序列化                           |
-| `page.frameLocator(css)`                         | 显式选择单层同源 iframe 后使用 locator/read/wait/evaluate                     |
+| 接口                                                            | 行为                                                                          |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `page.goto(url)` / `page.observe(options?)`                     | 导航自有任务页或刷新观察                                                      |
+| `page.locator(css)`                                             | 唯一 CSS 目标的 click/fill/press/select/hover/scroll/read/waitFor             |
+| `page.read(options?)`                                           | 文本或表格快照，支持 selector、mode、snapshot_id、offset、limit               |
+| `page.wait(options)`                                            | selector/text 的 visible/hidden/attached/detached，或 selector/value 的值等待 |
+| `page.evaluate(expressionOrFunction, argument?, {timeout_ms}?)` | 执行页面 JavaScript 并返回 JSON，函数参数需可序列化                           |
+| `page.frameLocator(css)`                                        | 显式选择单层同源 iframe 后使用 locator/read/wait/evaluate                     |
 
 原生动作可用 `page.locator({within: "#item-42", role: "button", name: "加入购物车"}).click()` 在唯一 CSS 容器内按可访问角色和名称精确定位。省略 `within` 时从文档根查找。观察中无名称的元素可用描述作为显示名称，此时 `accessible_name` 明示空字符串。语义定位匹配完整的可访问名称；显示文本被截断或来自描述时，可直接使用元素引用。原生输入成功回执包含 `input_dispatched: true`。核验数量变化时先读取对应规格的当前数量，例如数量为 2 时，给 `browser_act` 传入 `verify: {selector: "#sku-42 input.qty", state: "value", value: "3"}`。回执的 `verification.matched` 表示页面是否满足该条件。超时仍保留已执行回执，先读取该规格再决定下一步。原生 locator 动作都接受末尾的 options 参数，例如 `fill(text, {verify})`、`scroll(deltaY, deltaX, {verify})`。CSS locator 还支持 read 和 waitFor。脚本中的 `locator.click({verify: {selector: "#sku-42 input.qty", state: "value", value: "3"}})` 复用同一核验和回执；省略核验的 frame_selector 时沿用动作 frame，显式指定时使用指定 frame。值核验及正向动作核验要求目标唯一，多个候选会返回 target_not_unique。后续步骤应检查 `verification.matched`。
 
@@ -113,7 +116,7 @@ return { completed: state.completed };
 
 `browser_read` 在会话中缓存一份快照，最多 100 万字符。新快照替换旧快照。续页传回当前 `snapshot_id`（`snap_` 加 8 位 Base64URL）和 `offset`，默认沿用快照格式。文本按字符分页，表格按行分页，每页最多 200 行，保留合并单元格。响应标明来源 URL、缓存与截断情况。快照范围是已加载的主文档或创建时明确选定的同源 frame，适合读取数据。输入时要获取当前文档的操作引用。
 
-等待条件最多 20 秒。提交页面脚本前的校验失败会保留任务页。脚本提交后如果执行或结果处理失败，扩展会等待清理并报告结果未知。对同一任务页发起的关闭、取消和停止会等待同一次清理。清理失败时，先按 `recovery` 提示停止任务以重试，诊断见 `cause` 和 `cleanup_error`。新任务会等待清理完成，迟到的旧会话清理只处理原任务页。
+等待条件最多 20 秒。单步 page.evaluate 的 timeout_ms 默认 10000，可设为 1–20000；browser_exec 的外层预算须容纳批次里的全部步骤。页面脚本提交前的拒绝和超时会保留任务页与观察引用。提交后若回执超时或脚本抛出异常，回执会报告结果未知并保留任务页。请核对页面状态，避免重放。脚本返回值超过 24,000 个 JSON 字符时，回执为 `failed` / `result_too_large`，表示脚本已完成，返回值超限。可通过 `page.read` 分页或运行只读提取脚本。对同一任务页发起的关闭、取消和停止会等待同一次清理。清理失败时，先按 `recovery` 提示停止任务以重试，诊断见 `cause` 和 `cleanup_error`。新任务会等待清理完成，迟到的旧会话清理只处理原任务页。
 
 若控制会话仍有效但任务页已丢失，返回 `task_tab_missing`，使用 `browser_open` 创建任务页。会话已停止、到期或断连时，需要按会话恢复流程新建会话。
 

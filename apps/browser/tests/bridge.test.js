@@ -261,7 +261,7 @@ test("fill replaces values and passes text as a CDP argument, never source", asy
   assert.ok(!selection.functionDeclaration.includes(text));
   assert.match(selection.functionDeclaration, /select/);
 });
-test("privileged URLs and redirects reject, unknown writes close without retry", async () => {
+test("privileged URLs and redirects reject, uncertain writes keep the task tab without retry", async () => {
   const f = fixture();
   assert.equal((await f.request("open", "s1", { url: "chrome://settings" })).error.code, "invalid_url");
   assert.equal(f.tabs.size, 1);
@@ -275,11 +275,23 @@ test("privileged URLs and redirects reject, unknown writes close without retry",
     observation_id: obs.observation_id,
     action: { type: "click", element_ref: "e1" },
   });
+  // The pointer move may already have reached the page, so the tab stays for a follow-up observe.
+  assert.equal(result.status, "outcome_unknown");
   assert.equal(result.error.code, "outcome_unknown");
-  assert.deepEqual(f.removed, [2]);
+  assert.equal(result.error.cause.code, "browser_error");
+  assert.equal(result.error.recovery.action, "browser_observe");
+  assert.equal(result.error.recovery.task_tab, "open");
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.tabs.has(2), true);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
   assert.equal(
     f.calls.filter((c) => c[0] === "Input.dispatchMouseEvent" && c[2].type === "mouseMoved").length,
     1,
+  );
+  assert.equal(
+    f.calls.filter((c) => c[0] === "Input.dispatchMouseEvent" && c[2].type === "mousePressed").length,
+    0,
+    "The write is never replayed",
   );
 });
 test("duplicate request IDs do not replay; detach and stop invalidate state", async () => {
@@ -1318,17 +1330,28 @@ test("evaluate returns bounded serializable values and never replays failed scri
       runs++;
       throw Error("lost");
     }
+    if (method === "Runtime.evaluate" && params.expression === "exception-script") {
+      runs++;
+      return { exceptionDetails: { text: "Script threw after starting" } };
+    }
     return send(target, method, params);
   };
   assert.deepEqual((await f.request("evaluate", "s1", { expression: "test-script" })).result.value, {
     saved: 3,
   });
-  assert.equal(
-    (await f.request("evaluate", "s1", { expression: "failed-script" })).error.code,
-    "outcome_unknown",
-  );
-  assert.equal(runs, 2);
-  assert.equal(f.bridge.tabs.tasks.size, 0);
+  const failed = await f.request("evaluate", "s1", { expression: "failed-script" });
+  // The script was submitted before it failed, so the task tab stays for a follow-up observe.
+  assert.equal(failed.status, "outcome_unknown");
+  assert.equal(failed.error.code, "outcome_unknown");
+  assert.equal(failed.error.recovery.action, "browser_observe");
+  assert.equal(failed.error.recovery.task_tab, "open");
+  const exception = await f.request("evaluate", "s1", { expression: "exception-script" });
+  assert.equal(exception.status, "outcome_unknown");
+  assert.equal(exception.error.cause.code, "page_script_failed");
+  assert.equal(runs, 3);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.tabs.has(2), true);
 });
 
 test("locator actions resolve each target anew and reject ambiguous selectors", async () => {
@@ -1689,8 +1712,14 @@ test("read refuses navigation races without publishing misattributed snapshots",
   }
 });
 
-test("navigation triggered by hover or fill preparation blocks subsequent native input", async () => {
-  for (const kind of ["hover", "fill"]) {
+test("navigation before the commit point refuses, navigation after it is unknown, and neither types or clicks", async () => {
+  // hover moves the pointer after the commit point, so the outcome is unknown.
+  // fill's navigation comes from the read-only validateInput preflight, which runs before it,
+  // so the refusal is definite and safe to retry after a fresh observe.
+  for (const [kind, code, status] of [
+    ["hover", "outcome_unknown", "outcome_unknown"],
+    ["fill", "stale_observation", "refused"],
+  ]) {
     const f = fixture();
     const opened = await f.request("open", "s1", { url: "https://example.com/" });
     const send = f.chrome.debugger.sendCommand;
@@ -1711,11 +1740,12 @@ test("navigation triggered by hover or fill preparation blocks subsequent native
       kind === "hover"
         ? { type: "click", element_ref: "e1" }
         : { type: "fill", element_ref: "e2", text: "do not type" };
-    assert.equal(
-      (await f.request("act", "s1", { observation_id: opened.result.observation.observation_id, action }))
-        .error.code,
-      "outcome_unknown",
-    );
+    const result = await f.request("act", "s1", {
+      observation_id: opened.result.observation.observation_id,
+      action,
+    });
+    assert.equal(result.error.code, code, kind);
+    assert.equal(result.status, status, kind);
     assert.equal(
       f.calls.filter(
         (call) =>
@@ -1724,6 +1754,14 @@ test("navigation triggered by hover or fill preparation blocks subsequent native
       ).length,
       0,
     );
+    assert.deepEqual(f.removed, []);
+    if (kind === "fill") {
+      assert.equal(result.error.recovery, undefined);
+      assert.equal(result.error.page.url, "https://example.com/new");
+    } else {
+      assert.equal(result.error.recovery.action, "browser_observe");
+      assert.equal(result.error.recovery.task_tab, "open");
+    }
   }
 });
 
@@ -1752,7 +1790,7 @@ test("native frame coordinates reject transformed frame ancestors", () => {
 });
 
 test("native input waits for compositor readiness and refuses failed or navigated paint without clicking", async () => {
-  for (const failure of [false, true, "navigation"]) {
+  for (const failure of [false, true, "navigation", "timeout"]) {
     const f = fixture();
     await f.request("open", "s1", { url: "https://example.com/" });
     const command = f.chrome.debugger.sendCommand;
@@ -1761,6 +1799,7 @@ test("native input waits for compositor readiness and refuses failed or navigate
       if (method === "Page.captureScreenshot") {
         assert.equal(params.clip.width, 1);
         if (failure === true) throw Error("Compositor unavailable");
+        if (failure === "timeout") return new Promise(() => {});
         if (failure === "navigation") f.chrome.tabs.onUpdated.emit(2, { status: "loading" });
         painted = true;
       }
@@ -1895,40 +1934,50 @@ test("concurrent cleanup waits for the same removal before a new task starts", a
   assert.equal(calls, 1);
 });
 
-test("evaluate timeout waits for one cleanup and reports failure without losing the original cause", async () => {
+test("evaluate setup timeout does not submit a script or consume the observation", async () => {
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  const get = f.chrome.tabs.get;
+  f.chrome.tabs.get = () => new Promise(() => {});
+  const before = f.calls.length;
+  const result = await f.request("evaluate", "s1", { expression: "1", timeout_ms: 10 });
+  assert.equal(result.status, "failed");
+  assert.equal(result.error.code, "evaluation_setup_timeout");
+  assert.equal(f.calls.length, before);
+  f.chrome.tabs.get = get;
+  assert.equal((await f.request("state")).result.observation_id, opened.result.observation.observation_id);
+});
+
+test("evaluate timeout keeps the task tab, keeps the original cause and never replays", async () => {
   const f = fixture();
   await f.request("open", "s1", { url: "https://example.com/" });
   const send = f.chrome.debugger.sendCommand;
-  f.chrome.debugger.sendCommand = async (...args) =>
-    args[1] === "Runtime.evaluate" && args[2].expression === "pending-script"
-      ? new Promise(() => {})
-      : send(...args);
-  let release, entered;
-  const started = new Promise((resolve) => (entered = resolve));
+  let runs = 0;
+  f.chrome.debugger.sendCommand = async (...args) => {
+    if (args[1] === "Runtime.evaluate" && args[2].expression === "pending-script") {
+      runs++;
+      return new Promise(() => {});
+    }
+    return send(...args);
+  };
   let removals = 0;
   f.chrome.tabs.remove = async () => {
     removals++;
-    entered();
-    await new Promise((resolve) => (release = resolve));
-    throw Error("removal denied");
   };
-  let settled = false;
-  const evaluating = f
-    .request("evaluate", "s1", { expression: "pending-script", timeout_ms: 10 })
-    .then((r) => {
-      settled = true;
-      return r;
-    });
-  await started;
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(settled, false);
-  release();
-  const result = await evaluating;
+  const result = await f.request("evaluate", "s1", { expression: "pending-script", timeout_ms: 10 });
+  // The script was submitted, so the outcome is unknown: the tab stays for a follow-up observe.
+  assert.equal(result.status, "outcome_unknown");
   assert.equal(result.error.code, "outcome_unknown");
-  assert.equal(removals, 1);
-  assert.ok(f.bridge.tabs.ownedTabs.has(2));
-  assert.match(JSON.stringify(result.error), /cleanup|清理/);
-  assert.match(JSON.stringify(result.error), /timeout|超时/);
+  assert.equal(result.error.recovery.action, "browser_observe");
+  assert.equal(result.error.recovery.task_tab, "open");
+  assert.equal(result.error.cause.code, "evaluation_timeout");
+  assert.match(JSON.stringify(result.error), /超时/);
+  assert.equal(result.error.cleanup_error, undefined);
+  assert.equal(removals, 0);
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.bridge.tabs.ownedTabs.has(2), true);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
+  assert.equal(runs, 1, "A timed-out script is never replayed");
 });
 
 test("missing task tab requires reopening and never replays an old action", async () => {
@@ -2645,11 +2694,15 @@ test("select exception with a string result remains unknown after the write and 
   assert.equal(failed.error.code, "outcome_unknown");
   assert.equal(failed.error.cause.code, "action_failed");
   assert.match(failed.error.cause.message, /dispatch failed after selection/);
-  assert.equal(failed.error.recovery.task_tab, "closed");
-  assert.deepEqual(f.removed, [2]);
-  assert.equal(f.bridge.sessionCount, 0);
+  // The option was already mutated, so the tab stays open for a follow-up observe.
+  assert.equal(failed.error.recovery.action, "browser_observe");
+  assert.equal(failed.error.recovery.task_tab, "open");
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.bridge.sessionCount, 1);
   assert.equal((await f.bridge.dispatch(request)).error.code, "duplicate_request");
-  assert.equal((await f.request("act", "s1", request.params)).error.code, "task_tab_missing");
+  const before = f.calls.length;
+  assert.equal((await f.request("act", "s1", request.params)).error.code, "stale_observation");
+  assert.equal(f.calls.slice(before).filter((call) => call[0].startsWith("Input.")).length, 0);
   assert.equal(writes, 1);
 });
 
@@ -2785,4 +2838,393 @@ test("child tab URLs respect observation budget and preserve element pagination"
   assert.equal(session.observation.refs.size, first.elements.length);
   const next = (await f.request("observe", "s1", { element_offset: first.next_element_offset })).result;
   assert.equal(next.elements[0].name, "Button " + first.elements.length);
+});
+
+test("browser_state reports page identity without scanning and still answers while a dialog is open", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  const session = f.bridge.tabs.tasks.get("s1");
+  const before = f.calls.length;
+  const state = (await f.request("state")).result;
+  assert.equal(state.tab_id, 2);
+  assert.equal(state.url, "https://example.com/");
+  assert.equal(state.title, "Task");
+  assert.equal(state.navigation_state, "ready");
+  assert.equal(state.revision, session.revision);
+  assert.equal(state.attached, true);
+  assert.equal(state.observation_id, observed.observation_id);
+  assert.equal(state.expires_in, 60);
+  assert.equal(state.dialog, undefined);
+  // Identity only: no page text, no controls and no page scan.
+  for (const key of ["text", "elements", "elements_total", "elements_returned", "scan", "page_summary"])
+    assert.equal(state[key], undefined, key);
+  assert.equal(f.calls.slice(before).length, 0, "state must not issue any CDP command");
+  assert.equal(session.observation.id, observed.observation_id, "state never invalidates references");
+  assert.equal((await f.request("state", "s1", { selector: "#x" })).error.code, "invalid_params");
+  f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Page.javascriptDialogOpening", {
+    type: "confirm",
+    message: "Delete this file?",
+  });
+  const blocked = await f.request("state");
+  assert.equal(blocked.error, undefined);
+  assert.deepEqual(blocked.result.dialog, { type: "confirm", message: "Delete this file?" });
+  assert.equal(blocked.result.observation_id, undefined, "A dialog invalidates the observation");
+  assert.equal(blocked.result.revision, session.revision);
+});
+
+test("an open dialog refuses every page method, including open, without touching the page", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Page.javascriptDialogOpening", {
+    type: "confirm",
+    message: "Go?",
+  });
+  const before = f.calls.length;
+  for (const [method, params] of [
+    ["open", { url: "https://example.com/next" }],
+    ["observe", {}],
+    ["act", { observation_id: observed.observation_id, action: { type: "click", element_ref: "e1" } }],
+    ["read", {}],
+    ["wait", { selector: "#ready" }],
+    ["evaluate", { expression: "1" }],
+    ["locate_act", { selector: "#x", action: { type: "click" } }],
+  ]) {
+    const response = await f.request(method, "s1", params);
+    assert.equal(response.error.code, "dialog_open", method);
+    assert.equal(response.status, "refused", method);
+    assert.equal(response.error.recovery.action, "session_close", method);
+    assert.equal(response.error.recovery.task_tab, "open", method);
+  }
+  assert.equal(f.calls.length, before, "A refused method must not reach the page");
+  assert.equal(f.calls.filter((call) => call[0] === "create").length, 1);
+  assert.equal(f.tabs.has(2), true);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
+  // The advised escape hatch must work while the dialog is still open.
+  assert.equal((await f.request("close", "s1", {})).result.closed, true);
+  assert.equal(f.bridge.tabs.tasks.has("s1"), false);
+  assert.equal(f.tabs.has(2), false, "Closing the session removes the task tab");
+  // A session without a dialog is unaffected.
+  assert.ok((await f.request("open", "s2", { url: "https://other.example/" })).result.tab_id);
+});
+
+test("browser_state stays reachable while an operation is blocked", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  const send = f.chrome.debugger.sendCommand;
+  let release;
+  const blocked = new Promise((resolve) => (release = resolve));
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Input.dispatchMouseEvent" && params.type === "mousePressed") {
+      await blocked;
+      return {};
+    }
+    return send(target, method, params);
+  };
+  const acting = f.request("act", "s1", {
+    observation_id: observed.observation_id,
+    action: { type: "click", element_ref: "e1", hold_ms: 1 },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(f.bridge.tabs.tasks.get("s1").busy, true);
+  f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Page.javascriptDialogOpening", {
+    type: "confirm",
+    message: "Go?",
+  });
+  // The escape hatch must not answer session_busy, or the dialog deadlock is permanent.
+  const state = await f.request("state", "s1", {});
+  assert.equal(state.result.tab_id, 2);
+  assert.deepEqual(state.result.dialog, { type: "confirm", message: "Go?" });
+  assert.equal(f.bridge.tabs.tasks.get("s1").busy, true, "The blocked operation is still in flight");
+  f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Page.javascriptDialogClosed", { result: false });
+  assert.equal(
+    f.bridge.tabs.tasks.get("s1").dialog,
+    undefined,
+    "A dialog closed by the page clears the guard",
+  );
+  release();
+  assert.equal((await acting).error.code, "outcome_unknown");
+  assert.equal(f.tabs.has(2), true);
+});
+
+test("an unsupported press key is refused before any preparation or input", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  const result = await f.request("act", "s1", {
+    observation_id: observed.observation_id,
+    action: { type: "press", element_ref: "e1", key: "F5" },
+  });
+  assert.equal(result.error.code, "invalid_action");
+  assert.equal(result.status, "refused");
+  assert.equal(f.calls.filter((call) => call[0] === "Input.dispatchKeyEvent").length, 0);
+  assert.equal(
+    f.calls.filter(
+      (call) =>
+        call[0] === "Runtime.callFunctionOn" && call[2].functionDeclaration.includes("scrollIntoView"),
+    ).length,
+    0,
+    "The key must be validated before the target is scrolled or focused",
+  );
+  assert.equal(f.tabs.has(2), true);
+  assert.equal((await f.request("state")).result.observation_id, observed.observation_id);
+});
+
+test("a lost press preparation receipt leaves the page open and invalidates the observation", async () => {
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = (target, method, params) => {
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("prepareInput"))
+      return Promise.reject(new Error("Preparation receipt lost"));
+    return send(target, method, params);
+  };
+  const result = await f.request("act", "s1", {
+    observation_id: opened.result.observation.observation_id,
+    action: { type: "press", element_ref: "e1", key: "Enter" },
+  });
+  assert.equal(result.status, "outcome_unknown");
+  assert.equal(result.error.recovery.action, "browser_observe");
+  assert.equal((await f.request("state")).result.observation_id, undefined);
+  assert.ok(f.tabs.has(2));
+  assert.ok(!f.calls.some(([method]) => method.startsWith("Input.")));
+});
+
+test("an offset past the end reports elements_exhausted", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Accessibility.getFullAXTree"
+      ? {
+          nodes: Array.from({ length: 700 }, (_, i) => ({
+            backendDOMNodeId: i + 1,
+            role: { value: "button" },
+            name: { value: `Button ${i}` },
+          })),
+        }
+      : send(target, method, params);
+  const first = (await f.request("observe")).result;
+  assert.equal(first.truncated, true);
+  assert.equal(first.next_element_offset, first.elements.length);
+  assert.equal(first.elements_exhausted, undefined);
+  const next = (await f.request("observe", "s1", { element_offset: first.next_element_offset })).result;
+  assert.equal(next.element_offset, first.next_element_offset);
+  assert.equal(next.elements[0].name, `Button ${first.elements.length}`);
+  const session = f.bridge.tabs.tasks.get("s1");
+  const observation = session.observation;
+  assert.equal(
+    (await f.request("observe", "s1", { next_element_offset: 4 })).error.code,
+    "invalid_params",
+    "Only element_offset is accepted",
+  );
+  assert.equal(session.observation, observation, "A rejected offset leaves the observation intact");
+  const exhausted = (await f.request("observe", "s1", { element_offset: 700 })).result;
+  assert.deepEqual(exhausted.elements, []);
+  assert.equal(exhausted.elements_total, 700);
+  assert.equal(exhausted.truncated, true);
+  assert.equal(exhausted.elements_exhausted, true);
+  assert.equal(exhausted.next_element_offset, undefined);
+  assert.match(exhausted.next_step, /past the last matching control/);
+});
+
+test("observe reports unchanged against the previous observation and truncates text explicitly", async () => {
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  assert.equal(opened.result.observation.unchanged, false, "The first observation has nothing to compare");
+  assert.equal(opened.result.observation.text_truncated, false);
+  const repeated = (await f.request("observe")).result;
+  assert.equal(repeated.unchanged, true);
+  assert.equal(repeated.text_truncated, false);
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
+      ? {
+          result: {
+            value: {
+              text: "Save\nName\n" + "x".repeat(5000),
+              truncated: false,
+              base_uri: "https://example.com/",
+            },
+          },
+        }
+      : send(target, method, params);
+  const changed = (await f.request("observe")).result;
+  assert.equal(changed.unchanged, false);
+  assert.equal(changed.text_truncated, true);
+  assert.equal(changed.truncated, true);
+  // A same-URL reload keeps the digest, so it is still reported as unchanged.
+  f.chrome.tabs.onUpdated.emit(2, { status: "loading" });
+  f.chrome.tabs.onUpdated.emit(2, { status: "complete" });
+  const reloaded = (await f.request("observe")).result;
+  assert.equal(reloaded.unchanged, true);
+  assert.equal(reloaded.observation_id !== changed.observation_id, true);
+  f.tabs.get(2).url = "https://example.com/next";
+  f.chrome.tabs.onUpdated.emit(2, { url: "https://example.com/next", status: "complete" });
+  const navigated = (await f.request("observe")).result;
+  assert.equal(navigated.url, "https://example.com/next");
+  assert.equal(navigated.unchanged, false, "A different URL is never unchanged");
+});
+
+test("observe marks text shortened to fit the JSON response budget", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  const text = "\u0001".repeat(3500);
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
+      ? { result: { value: { text, truncated: false } } }
+      : send(target, method, params);
+  const { result } = await f.request("observe");
+  assert.ok(result.text.length < text.length);
+  assert.equal(result.scan.text_limited, false);
+  assert.equal(result.text_truncated, true);
+  assert.equal(result.truncated, true);
+});
+
+test("a zero-delta DOM scroll is refused as scroll_no_effect and keeps the task tab", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  const send = f.chrome.debugger.sendCommand;
+  let scrolls = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("scrollElement")) {
+      scrolls++;
+      return {
+        result: {
+          value: { target: "element", before: { x: 0, y: 0 }, after: { x: 0, y: 0 }, delta: { x: 0, y: 0 } },
+        },
+      };
+    }
+    return send(target, method, params);
+  };
+  const result = await f.request("act", "s1", {
+    observation_id: observed.observation_id,
+    action: { type: "scroll", element_ref: "e1", delta_y: 300 },
+    observe_after: false,
+  });
+  assert.equal(result.status, "refused");
+  assert.equal(result.error.code, "scroll_no_effect");
+  assert.equal(result.error.recovery.action, "browser_observe");
+  assert.equal(result.error.recovery.task_tab, "open");
+  assert.equal(result.error.cause, undefined, "A known zero-delta refusal is not an uncertain outcome");
+  assert.equal(scrolls, 1);
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
+  assert.equal(f.calls.filter((call) => call[0].startsWith("Input.")).length, 0);
+  assert.ok((await f.request("observe")).result.observation_id);
+});
+
+test("an oversized evaluate result reports a known failure and keeps the page open", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  let runs = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression === "huge") {
+      runs++;
+      return { result: { value: "x".repeat(30000) } };
+    }
+    if (method === "Runtime.evaluate" && params.expression === "small") {
+      runs++;
+      return { result: { value: "x".repeat(100) } };
+    }
+    return send(target, method, params);
+  };
+  assert.equal((await f.request("evaluate", "s1", { expression: "small" })).result.value.length, 100);
+  const huge = await f.request("evaluate", "s1", { expression: "huge" });
+  assert.equal(huge.status, "failed");
+  assert.equal(huge.error.code, "result_too_large");
+  assert.equal(huge.error.recovery.action, "browser_observe");
+  assert.equal(huge.error.recovery.task_tab, "open");
+  assert.equal(huge.error.cause, undefined, "The size check runs outside the uncertain-outcome conversion");
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.tabs.has(2), true);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
+  assert.equal(runs, 2, "The oversized script is never replayed");
+  assert.ok((await f.request("observe")).result.observation_id);
+});
+
+test("open reports readiness for fragment navigations and redirects", async () => {
+  const f = fixture();
+  const create = f.chrome.tabs.create;
+  f.chrome.tabs.create = async (params) => {
+    const tab = await create(params);
+    tab.url = "https://example.com/form#landing";
+    return tab;
+  };
+  const first = await f.request("open", "s1", { url: "https://example.com/form#start" });
+  assert.equal(first.result.navigation_state, "ready");
+  assert.equal(first.result.url, "https://example.com/form#landing");
+  const next = await f.request("open", "s1", { url: "https://example.com/form#next" });
+  assert.equal(next.result.navigation_state, "ready");
+  assert.equal(next.result.url, "https://example.com/form#next");
+  assert.equal(f.calls.filter((call) => call[0] === "create").length, 1);
+});
+
+test("a stale observation before the commit point is definite, carries page identity and never dispatches", async () => {
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  let preparations = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    const result = await send(target, method, params);
+    // The second prepareInput runs after the discarded one-pixel capture, still before any input.
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("prepareInput")) {
+      if (++preparations === 2) {
+        const tab = f.tabs.get(2);
+        tab.url = "https://example.com/after";
+        tab.title = "After";
+        f.chrome.tabs.onUpdated.emit(2, { status: "loading" });
+      }
+    }
+    return result;
+  };
+  const result = await f.request("act", "s1", {
+    observation_id: opened.result.observation.observation_id,
+    action: { type: "click", element_ref: "e1" },
+  });
+  assert.equal(preparations, 2);
+  assert.equal(result.status, "refused");
+  assert.equal(result.error.code, "stale_observation");
+  assert.equal(result.error.recovery, undefined, "A definite refusal carries no uncertain recovery");
+  assert.deepEqual(result.error.page, { url: "https://example.com/after", title: "After" });
+  assert.equal(f.calls.filter((call) => call[0].startsWith("Input.")).length, 0);
+  assert.deepEqual(f.removed, []);
+  assert.equal(f.bridge.tabs.tasks.size, 1);
+  assert.equal(f.tabs.has(2), true);
+});
+
+test("post-action verification reports effect_verified alongside the receipt", async () => {
+  for (const matched of [true, false]) {
+    const f = fixture();
+    await f.request("open", "s1", { url: "https://example.com/" });
+    const send = f.chrome.debugger.sendCommand;
+    f.chrome.debugger.sendCommand = async (target, method, params) =>
+      method === "Runtime.evaluate" && params.expression.includes("checkCondition")
+        ? { result: { value: matched } }
+        : send(target, method, params);
+    const observed = (await f.request("observe")).result;
+    const result = await f.request("act", "s1", {
+      observation_id: observed.observation_id,
+      action: { type: "click", element_ref: "e1" },
+      observe_after: false,
+      verify: { selector: "#status", timeout_ms: 10 },
+    });
+    assert.equal(result.result.verification.matched, matched);
+    assert.equal(result.result.effect_verified, matched);
+  }
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  const plain = await f.request("act", "s1", {
+    observation_id: observed.observation_id,
+    action: { type: "click", element_ref: "e1" },
+    observe_after: false,
+  });
+  assert.equal(plain.result.effect_verified, undefined);
+  assert.equal(plain.result.verification, undefined);
 });

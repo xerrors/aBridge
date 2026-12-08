@@ -118,6 +118,7 @@ export const TOOL_CAPABILITIES = {
   browser_evaluate: "browser",
   browser_exec: "browser",
   browser_locate_act: "browser",
+  browser_state: "browser",
   command_execute: "shell",
   files_list: "files",
   file_read: "files",
@@ -358,11 +359,16 @@ const desktopWindowDiagnosticSchema = z.object({
   title: z.string().max(120).optional(),
 });
 const browserOperationRecoverySchema = z.object({
-  action: z.enum(["browser_open", "stop"]),
-  task_tab: z.enum(["missing", "closed", "cleanup_failed", "cleanup_unconfirmed"]),
+  action: z.enum(["browser_open", "browser_observe", "session_close", "stop"]),
+  task_tab: z.enum(["missing", "closed", "open", "cleanup_failed", "cleanup_unconfirmed"]),
+});
+const browserPageStateSchema = z.object({
+  url: z.string().max(2000).optional(),
+  title: z.string().max(200).optional(),
 });
 export const operationErrorSchema = operationErrorDetailSchema.extend({
   hint: z.string().max(240).optional(),
+  page: browserPageStateSchema.optional(),
   desktop: z
     .object({
       target: desktopWindowDiagnosticSchema,
@@ -499,6 +505,7 @@ export const browserEvaluateSchema = z
     timeout_ms: z.number().int().min(1).max(20000).default(10000),
   })
   .strict();
+export const browserStateSchema = z.object({}).strict();
 export const browserExecSchema = z
   .object({
     code: z.string().min(1).max(65536),
@@ -665,6 +672,7 @@ export const toolArgumentSchemas = {
   browser_evaluate: browserEvaluateSchema,
   browser_exec: browserExecSchema,
   browser_locate_act: browserLocateActSchema,
+  browser_state: browserStateSchema,
   command_execute: commandExecuteSchema,
   files_list: filesListSchema,
   file_read: fileReadSchema,
@@ -688,6 +696,7 @@ export const deviceToolRequestSchema = z.discriminatedUnion("tool", [
   toolRequest("browser_evaluate"),
   toolRequest("browser_exec"),
   toolRequest("browser_locate_act"),
+  toolRequest("browser_state"),
   toolRequest("command_execute"),
   toolRequest("files_list"),
   toolRequest("file_read"),

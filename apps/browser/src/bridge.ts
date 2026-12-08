@@ -3,6 +3,7 @@ import {
   readBudget,
   missingTaskTab,
   diagnostic,
+  uncertainOutcome,
   webURL,
   type TaskTab,
   type CdpResults,
@@ -35,6 +36,7 @@ import {
   browserEvaluateSchema,
   browserLocateActSchema,
   browserOpenSchema,
+  browserStateSchema,
   operationErrorSchema,
   referenceId,
   type OperationError,
@@ -220,7 +222,11 @@ function fitObservationPreviews(result: Result, budget: number, item?: ElementRe
     excess -= original - JSON.stringify(preview).length;
     return preview;
   }
-  if (typeof result.text === "string") result.text = shorten(result.text);
+  if (typeof result.text === "string") {
+    const preview = shorten(result.text);
+    if (preview.length < result.text.length) result.text_truncated = true;
+    result.text = preview;
+  }
   if (item) {
     for (const key of ["value", "description", "input_type", "target", "name", "role"] as const) {
       const value = item[key];
@@ -276,6 +282,16 @@ function pageException(value: unknown, fallback: string) {
   const message = details.exception?.description ?? details.exception?.value ?? details.text;
   return typeof message === "string" ? message.slice(0, 2000) : fallback;
 }
+// Synchronous FNV-1a: a service worker has no synchronous crypto.
+function observationDigest(url: string, result: Result) {
+  const source = JSON.stringify([url, result.title, result.text, result.elements, result.elements_total]);
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index++) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${source.length}:${(hash >>> 0).toString(36)}`;
+}
 export class BrowserBridge {
   readonly tabs: TaskTabs;
   private readonly seen = new Set<string>();
@@ -319,9 +335,18 @@ export class BrowserBridge {
       if (this.seen.size > OPERATION_JOURNAL_LIMIT)
         throw fail("request_limit", "连接请求数量达到上限，请重新连接");
       if (
-        !["open", "observe", "act", "read", "wait", "evaluate", "locate_act", "close", "stop"].includes(
-          method || "",
-        )
+        ![
+          "open",
+          "observe",
+          "state",
+          "act",
+          "read",
+          "wait",
+          "evaluate",
+          "locate_act",
+          "close",
+          "stop",
+        ].includes(method || "")
       )
         throw fail("unsupported_method", "不支持的浏览器方法");
       if (method === "stop") {
@@ -335,6 +360,22 @@ export class BrowserBridge {
         await this.close(sessionId);
         return { id, status: "executed", result: { closed: true } };
       }
+      // An open dialog blocks the renderer, so an operation already in flight can hang forever.
+      // Reading state is the only escape hatch, so it must stay reachable while `busy` is set.
+      if (method === "state") {
+        if (!session) throw missingTaskTab();
+        request.onExecutionStart?.();
+        return { id, status: "executed", result: await this.state(session, params) };
+      }
+      // Every remaining method is CDP-backed and would block on the dialog. Refuse up front.
+      if (session?.dialog)
+        throw Object.assign(
+          fail(
+            "dialog_open",
+            "页面有未处理的 JavaScript 对话框，所有页面操作都会阻塞；没有工具能关闭它，请用 session_close 结束会话后重新 session_open",
+          ),
+          { recovery: { action: "session_close" as const, task_tab: "open" as const } },
+        );
       if (session?.busy) throw fail("session_busy", "同一会话操作仍在进行");
       if (method === "open") {
         return {
@@ -367,6 +408,7 @@ export class BrowserBridge {
       }
     } catch (caught) {
       const error = errorDetails(caught);
+      const page = (error as { page?: OperationError["page"] }).page;
       return {
         id,
         status:
@@ -382,6 +424,7 @@ export class BrowserBridge {
                   "session_busy",
                   "stale_observation",
                   "invalid_action",
+                  "dialog_open",
                   "duplicate_request",
                   "request_limit",
                   "unsupported_method",
@@ -400,6 +443,7 @@ export class BrowserBridge {
             : {}),
           ...(error.cleanup_error ? { cleanup_error: error.cleanup_error } : {}),
           ...(error.recovery ? { recovery: error.recovery } : {}),
+          ...(page ? { page } : {}),
         },
       };
     }
@@ -419,7 +463,13 @@ export class BrowserBridge {
         const result = await this.afterObservation(
           session,
           params,
-          { executed: true, url: tab.url, title: tab.title || "", tab_id: tab.id, navigation_state: "ready" },
+          {
+            executed: true,
+            url: tab.url,
+            title: tab.title || "",
+            tab_id: tab.id,
+            navigation_state: "ready",
+          },
           false,
           deadline,
         );
@@ -747,6 +797,7 @@ export class BrowserBridge {
         text_limited: page.truncated === true || page.text.length > MAX_PAGE_SCAN,
         ax_nodes: nodes.length,
       },
+      text_truncated: selectedText.truncated,
       truncated: truncated || selectedText.truncated,
     };
     if (tab.url!.length > 2000) {
@@ -837,13 +888,18 @@ export class BrowserBridge {
     const nextOffset = elementOffset + result.elements.length;
     if (nextOffset < matches) {
       result.truncated = true;
-      if (result.elements.length) result.next_element_offset = nextOffset;
+      result.next_element_offset = nextOffset;
+    } else if (result.elements.length === 0 && matches > 0) {
+      result.truncated = true;
+      result.elements_exhausted = true;
     }
     if (result.truncated)
       result.next_step =
         result.next_element_offset !== undefined
           ? "Repeat browser_observe with the same query and element_offset=next_element_offset. Each call scans the current page."
-          : "Use browser_read for paged text or browser_observe with a narrower query.";
+          : result.elements_exhausted
+            ? "element_offset is past the last matching control; use browser_read for paged text or browser_observe with a narrower query."
+            : "Use browser_read for paged text or browser_observe with a narrower query.";
     if (params.screenshot) {
       const screenshot = await this.tabs.command(
         session,
@@ -868,6 +924,9 @@ export class BrowserBridge {
       current.pendingUrl
     )
       throw fail("stale_observation", "观察期间页面已导航");
+    const digest = observationDigest(tab.url || "", result);
+    result.unchanged = session.lastObservation?.url === tab.url && session.lastObservation?.digest === digest;
+    session.lastObservation = { url: tab.url || "", digest };
     session.observation = {
       id: result.observation_id!,
       refs,
@@ -877,7 +936,32 @@ export class BrowserBridge {
     };
     return result;
   }
+  async state(session: TaskTab, input: BridgeParams): Promise<Result> {
+    parseArguments(browserStateSchema, input);
+    const tab = await this.tabs.valid(session);
+    const observation = session.observation;
+    const result: Result = {
+      tab_id: tab.id,
+      url: tab.url?.slice(0, 2000),
+      title: (tab.title || "").slice(0, 200),
+      navigation_state: tab.status === "loading" || tab.pendingUrl ? "loading" : "ready",
+      revision: session.revision,
+      attached: session.attached,
+      ...(observation
+        ? {
+            observation_id: observation.id,
+            expires_in: Math.max(0, Math.round((observation.expires - this.now()) / 1000)),
+          }
+        : {}),
+      ...(session.dialog ? { dialog: session.dialog } : {}),
+    };
+    if (session.openedTabs?.length) appendOpenedTabs(result, session.openedTabs);
+    return result;
+  }
   async locateAct(session: TaskTab, input: BridgeParams): Promise<Result> {
+    return this.withPage(session, () => this.locateActOnTarget(session, input));
+  }
+  private async locateActOnTarget(session: TaskTab, input: BridgeParams): Promise<Result> {
     const params = parseArguments(browserLocateActSchema, input);
     const tab = await this.tabs.valid(session);
     const revision = session.revision;
@@ -1092,7 +1176,12 @@ export class BrowserBridge {
       return { objectId: frame.result.objectId, frameId: node.frameId };
     } catch (error) {
       await this.tabs
-        .command(session, "Runtime.releaseObjectGroup", { objectGroup: "abridge-frame" })
+        .command(
+          session,
+          "Runtime.releaseObjectGroup",
+          { objectGroup: "abridge-frame" },
+          performance.now() + 500,
+        )
         .catch(() => {});
       throw error;
     }
@@ -1114,17 +1203,28 @@ export class BrowserBridge {
       const contextId = frame && this.tabs.frameContexts.get(session.tabId!)?.get(frame.frameId);
       if (frame && contextId === undefined)
         throw fail("unsupported_frame", "iframe 执行上下文不可用；不会转投主文档");
-      submitted?.();
       result = await this.tabs.command(
         session,
         "Runtime.evaluate",
-        { expression, awaitPromise: true, returnByValue: true, timeout, ...(frame ? { contextId } : {}) },
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          timeout: Math.max(1, Math.ceil(deadline - performance.now())),
+          ...(frame ? { contextId } : {}),
+        },
         deadline,
+        submitted,
       );
     } finally {
       if (frame)
         await this.tabs
-          .command(session, "Runtime.releaseObjectGroup", { objectGroup: "abridge-frame" })
+          .command(
+            session,
+            "Runtime.releaseObjectGroup",
+            { objectGroup: "abridge-frame" },
+            performance.now() + 500,
+          )
           .catch(() => {});
     }
     if (result.exceptionDetails)
@@ -1133,33 +1233,42 @@ export class BrowserBridge {
   }
   async evaluate(session: TaskTab, input: BridgeParams): Promise<Result> {
     const params = parseArguments(browserEvaluateSchema, input);
-    const timeout = params.timeout_ms;
-    session.observation = null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let submitted = false,
-      timedOut = false;
+    let submitted = false;
+    let value: unknown;
     try {
-      const value = await Promise.race([
-        this.pageValue(session, params.expression, timeout, params.frame_selector, () => {
-          if (timedOut) throw fail("evaluation_timeout", "页面脚本提交前已超时");
+      value = await this.pageValue(
+        session,
+        params.expression,
+        params.timeout_ms,
+        params.frame_selector,
+        () => {
+          session.observation = null;
           submitted = true;
-        }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            timedOut = true;
-            reject(fail("evaluation_timeout", "页面脚本超时；不要重放"));
-          }, timeout);
-        }),
-      ]);
-      if (JSON.stringify(value).length > 24000)
-        throw fail("result_too_large", "脚本结果超过24000字符，请在代码中分页或汇总");
-      return { value, executed: true };
+        },
+      );
     } catch (caught) {
-      if (submitted) throw await this.tabs.uncertainFailure(session, caught);
-      throw caught;
-    } finally {
-      clearTimeout(timer);
+      const error = errorDetails(caught);
+      if (error.code === "observation_timeout") {
+        if (!submitted) throw fail("evaluation_setup_timeout", "页面脚本提交前已超时，未执行脚本");
+        throw uncertainOutcome(
+          fail("evaluation_timeout", "页面脚本已提交，等待回执超时；请检查页面，避免重放"),
+        );
+      }
+      if (submitted) throw uncertainOutcome(error);
+      throw error;
     }
+    if (JSON.stringify(value).length > 24000)
+      throw Object.assign(
+        fail(
+          "result_too_large",
+          "脚本已执行完成，但返回值超过 24000 字符；请分页或汇总后重新提取，不要重放整段脚本",
+        ),
+        {
+          status: "failed" as const,
+          recovery: { action: "browser_observe" as const, task_tab: "open" as const },
+        },
+      );
+    return { value, executed: true };
   }
   async read(session: TaskTab, input: BridgeParams): Promise<Result> {
     const params = parseArguments(browserReadSchema, input);
@@ -1284,6 +1393,25 @@ export class BrowserBridge {
     throw fail("wait_timeout", "等待条件未在期限内满足");
   }
   async act(session: TaskTab, input: BridgeParams): Promise<Result> {
+    return this.withPage(session, () => this.actOnObservation(session, input));
+  }
+  /** A refusal names where the page ended up, so the model can recover without an extra observe. */
+  private async withPage(session: TaskTab, run: () => Promise<Result>): Promise<Result> {
+    try {
+      return await run();
+    } catch (caught) {
+      const error = errorDetails(caught);
+      if (
+        (error as { page?: unknown }).page ||
+        !["stale_observation", "invalid_action"].includes(error.code || "")
+      )
+        throw error;
+      const page = await this.tabs.pageState(session);
+      if (!page) throw error;
+      throw Object.assign(error, { page });
+    }
+  }
+  private async actOnObservation(session: TaskTab, input: BridgeParams): Promise<Result> {
     const params = parseArguments(browserActSchema, input);
     const observation = session.observation;
     const action = params.action;
@@ -1360,9 +1488,34 @@ export class BrowserBridge {
       });
       if (validation.exceptionDetails) throw fail("invalid_action", "无法验证目标，请重新观察");
       if (typeof validation.result?.value === "string") throw fail("invalid_action", validation.result.value);
+      // A refusal must be known before any preparation, or a pure validation failure would be
+      // reported as an unknown outcome after the page has already been scrolled or focused.
+      const key = action.type === "press" ? action.key || "" : "";
+      const keys: Record<string, number> = {
+        Enter: 13,
+        Tab: 9,
+        Escape: 27,
+        Backspace: 8,
+        Delete: 46,
+        ArrowLeft: 37,
+        ArrowUp: 38,
+        ArrowRight: 39,
+        ArrowDown: 40,
+        Home: 36,
+        End: 35,
+        PageUp: 33,
+        PageDown: 34,
+        Space: 32,
+      };
+      if (action.type === "press" && !keys[key] && key.length !== 1)
+        throw fail("invalid_action", "不支持的按键");
       try {
         if (native) {
-          preparedSideEffects = true;
+          // The first preparation can focus the target before its receipt arrives.
+          if (action.type === "press") {
+            session.observation = null;
+            preparedSideEffects = true;
+          }
           const prepared = await this.tabs.command(session, "Runtime.callFunctionOn", {
             objectId: object.objectId,
             functionDeclaration: prepareInputDeclaration,
@@ -1377,9 +1530,7 @@ export class BrowserBridge {
           point = prepared.result?.value as { x: number; y: number } | undefined;
           if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y))
             throw fail("action_failed", "无法确定输入位置");
-          // Hidden task tabs can have fresh DOM geometry but a stale compositor
-          // hit-test surface. A discarded one-pixel capture prepares a frame
-          // without activating the tab or moving the user's system pointer.
+          // Hidden tabs can have a stale compositor hit-test surface even when DOM geometry is fresh.
           await this.tabs.command(
             session,
             "Page.captureScreenshot",
@@ -1452,24 +1603,6 @@ export class BrowserBridge {
             }
           }
         } else if (action.type === "press") {
-          const key = action.key || "";
-          const keys: Record<string, number> = {
-            Enter: 13,
-            Tab: 9,
-            Escape: 27,
-            Backspace: 8,
-            Delete: 46,
-            ArrowLeft: 37,
-            ArrowUp: 38,
-            ArrowRight: 39,
-            ArrowDown: 40,
-            Home: 36,
-            End: 35,
-            PageUp: 33,
-            PageDown: 34,
-            Space: 32,
-          };
-          if (!keys[key] && key.length !== 1) throw fail("invalid_action", "不支持的按键");
           const payload = {
             key: key === "Space" ? " " : key,
             windowsVirtualKeyCode: keys[key] || key.toUpperCase().charCodeAt(0),
@@ -1544,13 +1677,26 @@ export class BrowserBridge {
           preparedSideEffects = false;
           throw fail("invalid_action", response.result.value);
         }
+        if (action.type === "scroll") {
+          const moved = (response.result?.value as { delta?: { x?: number; y?: number } } | undefined)?.delta;
+          if (moved && moved.x === 0 && moved.y === 0) {
+            preparedSideEffects = false;
+            throw Object.assign(
+              fail("scroll_no_effect", "滚动未产生任何位移；该容器可能已到边界，请改用其他元素或重新观察"),
+              {
+                status: "refused" as const,
+                recovery: { action: "browser_observe" as const, task_tab: "open" as const },
+              },
+            );
+          }
+        }
         if (response.exceptionDetails)
           throw fail(
             "action_failed",
             pageException(response.exceptionDetails, "网页拒绝了 DOM 操作，请重新观察"),
           );
       } catch (caught) {
-        if (preparedSideEffects) throw await this.tabs.uncertainFailure(session, caught);
+        if (preparedSideEffects) throw uncertainOutcome(caught);
         throw caught;
       } finally {
         if (session.capturingTabs) session.childUrlDeadline = performance.now() + 5000;
@@ -1571,6 +1717,7 @@ export class BrowserBridge {
           executed: true,
           ...(native ? { input_dispatched: true } : {}),
           ...(verification ? { verification } : {}),
+          ...(verification ? { effect_verified: verification.matched === true } : {}),
           route:
             action.type === "scroll"
               ? "dom_scroll"

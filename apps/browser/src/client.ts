@@ -450,6 +450,7 @@ export class BrowserDeviceClient {
           "browser_wait",
           "browser_evaluate",
           "browser_locate_act",
+          "browser_state",
         ].includes(message.tool) ||
         !message.arguments ||
         typeof message.arguments !== "object" ||
@@ -512,7 +513,9 @@ export class BrowserDeviceClient {
       )
         throw fail("session_closed", "任务已停止");
       if (message.expires_at <= this.now() / 1000) throw fail("operation_expired", "操作开始期限已过");
-      if (!this.executingOperations.has(message.session_id))
+      // A read never owns the task page: cancelling it must not close the page, and the
+      // operation actually working on the page must still be able to claim ownership.
+      if (message.tool !== "browser_state" && !this.executingOperations.has(message.session_id))
         this.executingOperations.set(message.session_id, id);
       const response = await this.bridge.dispatch({
         id,
@@ -520,7 +523,12 @@ export class BrowserDeviceClient {
         session_id: message.session_id,
         params: message.arguments,
         isCancelled: () => this.cancelledOperations.has(id),
-        onExecutionStart: () => this.executingOperations.set(message.session_id, id),
+        // The first operation on a session owns its task page; a concurrent read must not
+        // take that ownership away, or cancelling the owner would stop closing the page.
+        onExecutionStart: () => {
+          if (message.tool !== "browser_state" && !this.executingOperations.has(message.session_id))
+            this.executingOperations.set(message.session_id, id);
+        },
       });
       if (this.cancelledOperations.has(id) && !response.error && response.result?.executed !== true)
         throw fail("operation_cancelled", "操作已取消，结果未知；不会重放");

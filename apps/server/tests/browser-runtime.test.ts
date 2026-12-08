@@ -27,6 +27,7 @@ test("browser code batches locator operations and keeps explicit state between r
     signal(),
   );
   assert.deepEqual(first, { value: ["A", "B"], output: ["finished 2"], steps_completed: 7 });
+  assert.equal(calls[0]!.args.timeout_ms, undefined);
   assert.equal(calls[1]!.method, "locate_act");
   assert.deepEqual(calls[1]!.args, { selector: "#name", action: { type: "fill", text: "A" } });
   assert.deepEqual((await runtime.run("task", "return state.done;", call, signal())).value, ["A", "B"]);
@@ -299,7 +300,7 @@ test("frame locators scope every action, wait and read to the selected iframe", 
      await frame.locator('#name').fill('Example');
      await frame.locator('#name').waitFor({state:'value',value:'Example'});
      await frame.read({mode:'tables'});
-     return await frame.evaluate(() => document.title);`,
+     return await frame.evaluate(() => document.title, null, {timeout_ms: 15000});`,
     async (method, args) => {
       calls.push({ method, args });
       return { value: "Frame" };
@@ -309,6 +310,7 @@ test("frame locators scope every action, wait and read to the selected iframe", 
   assert.equal(result.value, "Frame");
   assert.equal(calls.length, 4);
   for (const entry of calls) assert.equal(entry.args.frame_selector, "#editor");
+  assert.equal(calls[3]!.args.timeout_ms, 15000);
   runtime.closeAll();
 });
 

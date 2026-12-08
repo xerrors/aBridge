@@ -660,11 +660,14 @@ export class ControlService {
     }
     if (
       tool === "browser_exec" &&
-      [...this.pending.values()].some((pending) => pending.operation.session_id === sessionId)
+      [...this.pending.values()].some(
+        ({ operation }) => operation.session_id === sessionId && operation.tool !== "browser_state",
+      )
     )
       throw new BridgeError("session_busy", "Session already has an operation in progress", 409);
     const activeCode = this.browserExecutions.owner(sessionId);
-    if (activeCode && activeCode !== parentId)
+    // Metadata reads can diagnose a blocked device step without entering the renderer.
+    if (tool !== "browser_state" && activeCode && activeCode !== parentId)
       throw new BridgeError("session_busy", "Browser code owns this session until it finishes", 409);
     if (parentId && (!this.pending.has(parentId) || activeCode !== parentId))
       throw new BridgeError("operation_cancelled", "Parent browser execution ended", 409);
