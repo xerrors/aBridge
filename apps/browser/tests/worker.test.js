@@ -889,6 +889,62 @@ test("independent: cancelling after navigation completion preserves its receipt 
   assert.equal(h.messages.find((m) => m.operation_id === "recovery-open").status, "executed");
 });
 
+test("cancellation follows the admitted operation while the previous receipt is saving", async (t) => {
+  const local = { device: { server: "https://abridge.example", key: "key", device_id: "browser-device" } };
+  const h = harness(t, local);
+  await h.start();
+  await delay(10);
+
+  const savingFirst = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const navigatingSecond = Promise.withResolvers();
+  const releaseSecond = Promise.withResolvers();
+  const save = h.chrome.storage.local.set;
+  let firstSaveBlocked = false;
+  h.chrome.storage.local.set = async (values) => {
+    if (!firstSaveBlocked && values.operation_journal?.first?.status === "executed") {
+      firstSaveBlocked = true;
+      savingFirst.resolve();
+      await releaseFirst.promise;
+    }
+    return save(values);
+  };
+  h.chrome.tabs.update = async (id, values) => {
+    const tab = h.tabs.get(id);
+    navigatingSecond.resolve();
+    await releaseSecond.promise;
+    return Object.assign(tab, values);
+  };
+
+  const socket = h.sockets[0];
+  try {
+    const firstResult = h.nextResult("first");
+    socket.receive(h.dispatch("first"));
+    await savingFirst.promise;
+
+    socket.receive(h.dispatch("second", 2));
+    await navigatingSecond.promise;
+    const stateResult = h.nextResult("read-state");
+    socket.receive(h.dispatch("read-state", 3, { tool: "browser_state", arguments: {} }));
+    assert.equal((await stateResult).status, "executed");
+
+    releaseFirst.resolve();
+    assert.equal((await firstResult).status, "executed");
+    assert.deepEqual([...h.tabs.keys()], [1, 2]);
+
+    socket.receive({ type: "cancel", operation_ids: ["second"], connection_epoch: 1 });
+    await delay(0);
+    assert.deepEqual([...h.tabs.keys()], [1], "Cancelling the current owner must remove the task tab");
+
+    const secondResult = h.nextResult("second");
+    releaseSecond.resolve();
+    assert.equal((await secondResult).status, "outcome_unknown");
+  } finally {
+    releaseFirst.resolve();
+    releaseSecond.resolve();
+  }
+});
+
 for (const fence of ["revoke", "deadline"])
   test(`independent: ${fence} during digest blocks later page effects`, async (t) => {
     const local = { device: { server: "https://abridge.example", key: "key", device_id: "browser-device" } };

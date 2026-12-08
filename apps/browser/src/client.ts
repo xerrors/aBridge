@@ -513,21 +513,16 @@ export class BrowserDeviceClient {
       )
         throw fail("session_closed", "任务已停止");
       if (message.expires_at <= this.now() / 1000) throw fail("operation_expired", "操作开始期限已过");
-      // A read never owns the task page: cancelling it must not close the page, and the
-      // operation actually working on the page must still be able to claim ownership.
-      if (message.tool !== "browser_state" && !this.executingOperations.has(message.session_id))
-        this.executingOperations.set(message.session_id, id);
       const response = await this.bridge.dispatch({
         id,
         method: message.tool.slice(8),
         session_id: message.session_id,
         params: message.arguments,
         isCancelled: () => this.cancelledOperations.has(id),
-        // The first operation on a session owns its task page; a concurrent read must not
-        // take that ownership away, or cancelling the owner would stop closing the page.
+        // A new admission takes ownership even if the previous receipt is still saving.
+        // Concurrent metadata reads never own the task tab.
         onExecutionStart: () => {
-          if (message.tool !== "browser_state" && !this.executingOperations.has(message.session_id))
-            this.executingOperations.set(message.session_id, id);
+          if (message.tool !== "browser_state") this.executingOperations.set(message.session_id, id);
         },
       });
       if (this.cancelledOperations.has(id) && !response.error && response.result?.executed !== true)
