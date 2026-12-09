@@ -49,6 +49,7 @@ export interface BrowserStatus {
   revoked: boolean;
   paused: boolean;
   connected: boolean;
+  active: boolean;
   label?: string;
   server?: string;
   device_id?: string;

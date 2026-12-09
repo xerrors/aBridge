@@ -245,14 +245,16 @@ def describe(home: Path, context=None) -> dict:
     """运行中从扩展回读绑定，只有明确丢失才清理已确认的记录。"""
     binding = binding_for(home)
     if context is None:
-        return {**binding, "status": "bound"} if binding else {"status": "unbound"}
+        return {**(binding or {}), "status": "bound" if binding else "unbound", "active": False}
     try:
         with connection_page(context) as page:
             status = profile_status(page, timeout=1)
     except Error as exc:
         raise TimeoutError("browser binding could not be read") from exc
     if status.get("replacement_pending"):
-        return {**binding, "status": "running", "connected": False} if binding else {"status": "unbound"}
+        if binding:
+            return {**binding, "status": "running", "connected": False, "active": False}
+        return {"status": "unbound", "active": False}
     if status.get("configured") and not status.get("revoked"):
         if status.get("platform_revision") is not None and status.get("connected"):
             current = published_binding(status)
@@ -260,10 +262,16 @@ def describe(home: Path, context=None) -> dict:
                 save_binding(home, current)
                 binding = current
         if binding and matches_binding(status, binding, legacy=True):
-            return {**binding, "status": "running", "connected": status.get("connected") is True}
+            connected = status.get("connected") is True
+            return {
+                **binding,
+                "status": "running",
+                "connected": connected,
+                "active": connected and status.get("active") is True,
+            }
     if binding and not status.get("authorizing"):
         (home / "binding.json").unlink(missing_ok=True)
-    return {"status": "unbound"}
+    return {"status": "unbound", "active": False}
 
 
 def platform_binding(data: dict) -> dict:

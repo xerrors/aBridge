@@ -227,6 +227,40 @@ function harness(t, local = {}, session = {}, settings = {}) {
     nextResult,
   };
 }
+test(
+  "browser occupancy follows the current socket lease without dispatches",
+  { timeout: 5000 },
+  async (t) => {
+    const h = harness(t, {
+      device: { server: "https://abridge.example", key: "key", device_id: "browser-device" },
+    });
+    let now = 100000;
+    h.environment.now = () => now;
+    await h.start();
+    const status = () => h.fromPage({ type: "status" }, "connection.html");
+    while (!(await status()).connected) {
+      t.signal.throwIfAborted();
+      await delay(1);
+    }
+    const socket = h.sockets[0];
+    assert.equal((await status()).active, false);
+    socket.receive({ type: "browser_activity", connection_epoch: 1, browser_activity_seconds: 2 });
+    assert.equal((await status()).active, true);
+    now += 1000;
+    socket.receive({ type: "heartbeat_ack", connection_epoch: 1, browser_activity_seconds: 2 });
+    now += 1500;
+    assert.equal((await status()).active, true, "renewal supersedes the original expiry");
+    now += 500;
+    assert.equal((await status()).active, false, "status reads cannot extend the lease");
+    socket.receive({ type: "browser_activity", connection_epoch: 0, browser_activity_seconds: 300 });
+    assert.equal((await status()).active, false);
+    socket.receive({ type: "browser_activity", connection_epoch: 1, browser_activity_seconds: 300 });
+    assert.equal((await status()).active, true);
+    socket.close();
+    assert.equal((await status()).active, false, "disconnect invalidates remaining lease time");
+  },
+);
+
 test("default browser timers preserve their global receiver through connection, retry and shutdown", async (t) => {
   const calls = new Set();
   for (const method of ["setTimeout", "clearTimeout", "setInterval", "clearInterval"]) {
