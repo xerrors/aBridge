@@ -9,7 +9,7 @@ actor FixtureDriver: DesktopNativeDriver {
     var actions: [JSONObject] = [], targets: [JSONObject] = [], released: [String] = []
     var activations: [JSONObject] = [], launches: [String] = []
     var captures = 0, appQueries = 0, windowQueries = 0
-    var frameValid = true, failObservation = false, failAction = false, failApps = false, failWindows = false, failActivation = false
+    var frameValid = true, failObservation = false, failAction = false, failApps = false, failWindows = false, failActivation = false, unknownActivation = false
     var moveDuringCapture = false, focusReported = true, keyboardAvailable = true, windowDelay: UInt64 = 0
     var surfacesOnClick = 0, menuWindowID: Double?
     var focusedWindowID: Double?, mainWindowID: Double?
@@ -33,6 +33,7 @@ actor FixtureDriver: DesktopNativeDriver {
         case "failApps": failApps = value
         case "failWindows": failWindows = value
         case "failActivation": failActivation = value
+        case "unknownActivation": unknownActivation = value
         case "slowWindows": windowDelay = value ? 500_000_000 : 0
         case "noEditor": editableControl = !value
         case "watermark": var overlay = windowList[0]; overlay["window_id"] = .number(21); overlay["title"] = .string("WatermarkWidget"); overlay["bounds"] = .object(["x": .number(0), "y": .number(0), "width": .number(500), "height": .number(500)]); windowList.insert(overlay, at: 0)
@@ -58,6 +59,7 @@ actor FixtureDriver: DesktopNativeDriver {
     }
     func open(bundleID: String) async throws { launches.append(bundleID) }
     func activateWindow(pid: Double, windowID: Double) async throws {
+        if unknownActivation { throw DesktopError(code: "driver_timeout", message: "fixture", outcome: "outcome_unknown") }
         if failActivation { throw DesktopError(code: "fixture", message: "fixture") }
         activations.append(["pid": .number(pid), "window_id": .number(windowID)])
     }
@@ -417,6 +419,14 @@ func actArgs(_ observation: JSONObject, _ action: JSONObject = ["type": .string(
         let failedDriver = FixtureDriver()
         await failedDriver.configure("ambiguousWindows"); await failedDriver.configure("failActivation")
         try await refusal("focus_unavailable") { try await NativeComputer(native: failedDriver).execute(session: "failed", tool: "computer_open", arguments: exactArgs) }
+        let unknownDriver = FixtureDriver()
+        await unknownDriver.configure("ambiguousWindows"); await unknownDriver.configure("unknownActivation")
+        do {
+            _ = try await NativeComputer(native: unknownDriver).execute(session: "unknown", tool: "computer_open", arguments: exactArgs)
+            fatalError("Expected unknown activation")
+        } catch let error as DesktopError {
+            check(error.code == "driver_timeout" && error.outcome == "outcome_unknown", "Unconfirmed activation keeps the unknown outcome")
+        }
         let driver = FixtureDriver()
         let targetComputer = NativeComputer(native: driver)
         await driver.configure("offscreen")

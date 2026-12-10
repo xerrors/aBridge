@@ -177,7 +177,12 @@ actor NativeComputer {
         do { try await native.activateWindow(pid: pid, windowID: windowID) }
         catch {
             try Task.checkCancellation()
-            throw DesktopError(code: "focus_unavailable", message: "The selected window could not be activated", hint: "Bring the intended window to the front, then refresh it with computer_observe.")
+            // A timeout or failed native invocation may already have changed the
+            // foreground window. Only a confirmed refusal becomes focus_unavailable.
+            if let desktop = error as? DesktopError, desktop.outcome == "refused" {
+                throw DesktopError(code: "focus_unavailable", message: "The selected window could not be activated", hint: "Bring the intended window to the front, then refresh it with computer_observe.")
+            }
+            throw error
         }
         try assertOpen(session)
         let observation = try await observe(session, ["pid": .number(pid), "window_id": .number(windowID), "screenshot": .bool(args.bool("screenshot") ?? false)])
