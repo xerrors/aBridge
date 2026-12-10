@@ -604,7 +604,9 @@ while($null -ne ($line=[Console]::ReadLine())) {
    'act' {Act $a}
    'release' {$captures.Remove($a.session);@{released=$true}}
    'open' {
-    $app=$catalog[$a.bundle_id];if(-not $app){Refuse 'app_not_found'}
+    $exact=$null -ne $a.window_id
+    $app=if($exact){@{handle=[long]$a.window_id;pid=[long]$a.pid}}else{$catalog[$a.bundle_id]}
+    if(-not $app){Refuse 'app_not_found'}
     if($app.handle){
      Guard-Window $app.handle $app.pid;Check-Cancel;$activationStamp=[ABWin]::HumanInput;$mutating=$true
      try {
@@ -635,9 +637,10 @@ while($null -ne ($line=[Console]::ReadLine())) {
       try {if($env:ABRIDGE_OCCLUSION_DIAGNOSTIC){$diagnostic=[ABWin]::LastActivation;$diagnostic['at']=[DateTime]::UtcNow.ToString('o');$diagnostic['request_id']=$req.id;[IO.File]::WriteAllText((Join-Path ([IO.Path]::GetDirectoryName($env:ABRIDGE_OCCLUSION_DIAGNOSTIC)) 'last-activation.json'),($diagnostic | ConvertTo-Json -Depth 4 -Compress),(New-Object Text.UTF8Encoding($false)))}}catch{}
      }
     }
+    elseif($exact){Refuse 'window_not_found'}
     elseif($app.aumid){$script:pendingLaunch=$a.bundle_id;$script:pendingPath=$app.launchPath;$script:pendingPids=@(Get-Process | ForEach-Object {$_.Id});$mutating=$true;[void][Diagnostics.Process]::Start((Join-Path $env:SystemRoot 'explorer.exe'),'shell:AppsFolder\'+$app.aumid)}
     else{$mutating=$true;[void][Diagnostics.Process]::Start($app.path)}
-    @{launch_requested=$true}
+    if($exact){@{activated=$true}}else{@{launch_requested=$true}}
    }
    default {Refuse 'unsupported_operation'}
   }

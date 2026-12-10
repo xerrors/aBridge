@@ -53,6 +53,7 @@ actor AdmissionDriver: DesktopNativeDriver {
     func windows(pid: Double?) async throws -> [JSONObject] { try throwFailure(); return [] }
     func focusedWindow(pid: Double, candidates: [JSONObject]) async throws -> Double? { nil }
     func open(bundleID: String) async throws { throw DesktopError(code: "fixture_forbidden", message: "No real applications in fixture") }
+    func activateWindow(pid: Double, windowID: Double) async throws { throw DesktopError(code: "fixture_forbidden", message: "No real applications in fixture") }
     func observe(session: String, target: JSONObject, screenshot: Bool) async throws -> JSONObject {
         if let id = observationGate { observationGate = nil; try await waitAtGate(id) }
         try throwFailure()

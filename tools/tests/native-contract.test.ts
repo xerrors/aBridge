@@ -33,7 +33,25 @@ test(
         samples.push(...values.map((value) => ({ schema, value })));
       add("computer_apps", {}, { query: "Finder" }, { extra: 1 });
       add("computer_windows", { pid: 1 }, { pid: 0 }, { pid: 1.2 }, { pid: 2147483648 });
-      add("computer_open", { app: "TextEdit" }, { app: "" });
+      add(
+        "computer_open",
+        { app: "TextEdit" },
+        { app: "" },
+        { bundle_id: "com.apple.TextEdit" },
+        { bundle_id: "com.apple.TextEdit", screenshot: true },
+        { pid: 1, window_id: 2 },
+        { pid: 1, window_id: 2, screenshot: true },
+        { bundle_id: "com.apple.TextEdit", pid: 1, window_id: 2 },
+        { bundle_id: "com.apple.TextEdit", pid: 1 },
+        { bundle_id: "com.apple.TextEdit", window_id: 2 },
+        { pid: 1 },
+        { window_id: 2 },
+        {},
+        { pid: 0, window_id: 2 },
+        { pid: 1, window_id: 0 },
+        { pid: 1.2, window_id: 2 },
+        { pid: 2147483648, window_id: 2 },
+      );
       add(
         "computer_observe",
         {},

@@ -15,6 +15,7 @@ protocol DesktopNativeDriver: Sendable {
     func mainWindow(pid: Double, candidates: [JSONObject]) async throws -> Double?
     func isMenuWindow(pid: Double, candidate: JSONObject, windows: [JSONObject]) async -> Bool
     func open(bundleID: String) async throws
+    func activateWindow(pid: Double, windowID: Double) async throws
     func observe(session: String, target: JSONObject, screenshot: Bool) async throws -> JSONObject
     func act(session: String, action: JSONObject) async throws -> JSONObject
     func release(session: String) async
@@ -381,6 +382,10 @@ actor NativeDriver: DesktopNativeDriver {
     func open(bundleID: String) async throws {
         let result = try await NativeShell.run(executable: "/usr/bin/open", arguments: ["-b", bundleID], cwd: NSHomeDirectory(), environment: ProcessInfo.processInfo.environment, timeout: 5000, output: nil)
         guard result.number("exit_code") == 0, result.bool("timed_out") != true else { throw DesktopError(code: "app_launch_failed", message: "Application launch failed") }
+    }
+    func activateWindow(pid: Double, windowID: Double) async throws {
+        // The driver verifies the exact window as the frontmost process's focused window.
+        _ = try await invoke("bring_to_front", ["pid": .number(pid), "window_id": .number(windowID)])
     }
     func observe(session id: String, target: JSONObject, screenshot: Bool) async throws -> JSONObject {
         // A named SDK session can idle out while its outer control session is active.
