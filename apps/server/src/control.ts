@@ -3,6 +3,11 @@ import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   CAPABILITIES,
+  browserActSchema,
+  browserEvaluateSchema,
+  BROWSER_EVALUATE_DEFAULT_MS,
+  BROWSER_EXEC_MAX_MS,
+  browserLocateActSchema,
   PROTOCOL_VERSION,
   OPERATION_START_SECONDS,
   SESSION_IDLE_SECONDS,
@@ -203,8 +208,9 @@ export class ControlService {
       ...(online && connection.interactionState ? { interaction_state: connection.interactionState } : {}),
       capabilities,
       available,
-      available_tools: supportedDeviceTools(device.kind, device.platform).filter((tool) =>
-        [...requiredCapabilities(tool, {})].every((cap) => available[cap]),
+      available_tools: supportedDeviceTools(device.kind, device.platform).filter(
+        (tool) =>
+          tool !== "browser_api" && [...requiredCapabilities(tool, {})].every((cap) => available[cap]),
       ),
       platform: device.platform,
       version: device.version,
@@ -630,6 +636,11 @@ export class ControlService {
       response.output = { ...pending.output };
       if (pending.starts.stdout || pending.starts.stderr)
         response.output_start_offsets = { ...pending.starts };
+      // Checked after authorization. Only a still-running browser_exec has this snapshot.
+      if (pending.operation.tool === "browser_exec") {
+        const progress = this.browserExecutions.runningProgress(id);
+        if (progress) response.progress = progress;
+      }
     } else if (operation.status === "executed") {
       response.result_available = false;
       response.message = "Temporary result expired; the operation will not be executed again";
@@ -687,13 +698,25 @@ export class ControlService {
   ): Promise<OperationResponse> {
     signal?.throwIfAborted();
     const { tool, arguments: args } = parseDeviceToolRequest({ tool: requestedTool, arguments: input });
+    if (tool === "browser_api" && !parentId)
+      throw new BridgeError("unsupported_tool", "Use browser_exec for browser SDK calls", 422);
     // Input preparation, transport and the bounded follow-up observation share the usual 30s.
     // A native hold and an explicit verification run sequentially before that observation.
+    let action;
+    if (tool === "browser_act" || tool === "browser_locate_act") action = args;
+    if (tool === "browser_api" && args.method === "act") action = browserActSchema.parse(args.params);
+    if (tool === "browser_api" && args.method === "locate_act")
+      action = browserLocateActSchema.parse(args.params);
+    const evaluation =
+      tool === "browser_evaluate"
+        ? args
+        : tool === "browser_api" && args.method === "evaluate"
+          ? browserEvaluateSchema.parse(args.params)
+          : undefined;
     const extraMilliseconds =
-      tool === "browser_act" || tool === "browser_locate_act"
-        ? (args.action.type === "click" ? (args.action.hold_ms ?? 0) : 0) + (args.verify?.timeout_ms ?? 0)
-        : 0;
-    const deadline = this.mono() + 30 + extraMilliseconds / 1000;
+      (action?.action.type === "click" ? (action.action.hold_ms ?? 0) : 0) +
+      (action?.verify?.timeout_ms ?? 0);
+    let deadline = this.mono() + 30 + extraMilliseconds / 1000;
     const required = [...requiredCapabilities(tool, args)];
     let { current, session, device } = this.operationTarget(agentConnection, sessionId, required);
     const requestHash = createHash("sha256")
@@ -744,6 +767,24 @@ export class ControlService {
     )
       throw new BridgeError("busy", "Device execution queue is full", 429);
     signal?.throwIfAborted();
+    let dispatchArgs = args;
+    if (evaluation) {
+      const remaining =
+        parentId === undefined ? BROWSER_EXEC_MAX_MS : this.browserExecutions.remainingMilliseconds(parentId);
+      if (remaining <= 0)
+        throw new BridgeError(
+          "evaluation_budget_exhausted",
+          "Browser execution budget ran out before page evaluation was dispatched",
+        );
+      const requested =
+        evaluation.timeout_ms ?? (parentId === undefined ? BROWSER_EVALUATE_DEFAULT_MS : remaining);
+      const timeout_ms = Math.min(requested, remaining);
+      const params = { ...evaluation, timeout_ms };
+      dispatchArgs = tool === "browser_api" ? { ...args, params } : params;
+      // Allow a bounded receipt transit window after the device's wait.
+      // The parent still stops the script at its own deadline.
+      deadline = this.mono() + timeout_ms / 1000 + 1;
+    }
     this.store.createOperation({
       id,
       owner_id: current.owner_id,
@@ -799,7 +840,7 @@ export class ControlService {
         sequence: ++connection.sequence,
         expires_at: this.now() + OPERATION_START_SECONDS,
         tool,
-        arguments: args,
+        arguments: dispatchArgs,
       }),
     );
     if (!sent)

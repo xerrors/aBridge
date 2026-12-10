@@ -1,16 +1,37 @@
-import { browserStepFailureSchema, type BrowserStepFailure } from "@abridge/protocol";
-import { setTimeout as sleep } from "node:timers/promises";
-import { getQuickJS, type QuickJSDeferredPromise } from "quickjs-emscripten";
+import {
+  browserStepFailureSchema,
+  MAX_IMAGE_BYTES,
+  MAX_MESSAGE_BYTES,
+  type BrowserStepFailure,
+} from "@abridge/protocol";
+import { randomBytes } from "node:crypto";
+import { setImmediate as yieldToHost, setTimeout as sleep } from "node:timers/promises";
+import {
+  getQuickJS,
+  type QuickJSContext,
+  type QuickJSDeferredPromise,
+  type QuickJSHandle,
+  type QuickJSWASMModule,
+} from "quickjs-emscripten";
+import { browserSdkSource } from "./browser-sdk.js";
+import { BridgeError, object, type JsonObject } from "./types.js";
 
-type BrowserCall = (method: string, args: Record<string, unknown>) => Promise<unknown>;
-type JsonObject = Record<string, unknown>;
+type Image = { image_base64: string; mime_type: string };
+type BrowserCall = (method: string, args: JsonObject) => Promise<unknown>;
 const MAX_BYTES = 1024 * 1024;
 const MAX_STEPS = 1000;
-const METHODS = new Set(["open", "observe", "read", "wait", "evaluate", "locate_act", "sleep"]);
+const PREVIEW_CHARS = 24000;
+// Running snapshots only. The terminal result still keeps its own log buffer.
+const LIVE_LOG_LINES = 8;
+const LIVE_LOG_CHARS = 800;
+const METHODS = new Set(["open", "observe", "read", "wait", "evaluate", "locate_act", "sleep", "api"]);
 
 export class BrowserStepError extends Error {
   readonly failure: BrowserStepFailure;
-  constructor(failure: BrowserStepFailure) {
+  constructor(
+    failure: BrowserStepFailure,
+    readonly canContinue = false,
+  ) {
     super(failure.error.message);
     this.failure = browserStepFailureSchema.parse(failure);
   }
@@ -27,19 +48,429 @@ export class BrowserRuntimeError extends Error {
   }
 }
 
+/** One context per session. A saved function always sees the current invocation's host bindings. */
+class SessionContext {
+  readonly vm: QuickJSContext;
+  active?: Invocation;
+  cpuDeadline = Date.now() + 250;
+  interrupted = false;
+
+  constructor(quickJS: QuickJSWASMModule) {
+    const runtime = quickJS.newRuntime();
+    runtime.setMemoryLimit(16 * MAX_BYTES);
+    runtime.setMaxStackSize(512 * 1024);
+    runtime.setInterruptHandler(() => {
+      this.interrupted = Date.now() >= this.cpuDeadline || !!this.active?.signal.aborted;
+      return this.interrupted;
+    });
+    const vm = runtime.newContext();
+    this.vm = vm;
+    // quickjs-emscripten 0.32.0 can lose its context pointer when WASM memory grows in
+    // executePendingJobs. Its fallback then creates an unowned context and aborts on teardown.
+    // This runtime has exactly one context, including for all promise jobs.
+    runtime.newContext = () => vm;
+    try {
+      for (const name of ["__rpc", "__log", "__display"] as const) {
+        const fn = vm.newFunction(name, (arg) => {
+          if (!this.active || !arg || vm.typeof(arg) !== "string") throw new Error("Invalid host call");
+          const text = vm.getString(arg);
+          if (name === "__rpc") return this.active.request(text);
+          if (name === "__display") this.active.display(text);
+          else this.active.log(text);
+        });
+        vm.setProp(vm.global, name, fn);
+        fn.dispose();
+      }
+      vm.unwrapResult(
+        vm.evalCode(
+          `
+        (() => {
+          const invoke = async (method, args = {}) => JSON.parse(await __rpc(JSON.stringify({method,args})));
+          const log = (...items) => __log(items.map(x => typeof x === "string" ? x : JSON.stringify(x)).join(" "));
+          Object.defineProperties(globalThis, {
+            state: { value: {}, enumerable: true },
+            console: { value: Object.freeze({log,info:log,warn:log,error:log}) }
+          });
+          ${browserSdkSource}
+        })()
+      `,
+          "browser-sdk.js",
+        ),
+      ).dispose();
+    } catch (error) {
+      this.dispose();
+      throw error;
+    }
+  }
+
+  dispose(): void {
+    this.vm.dispose();
+    this.vm.runtime.dispose();
+  }
+}
+
+/** All asynchronous work and output belong to this invocation, including requests from saved helpers. */
+class Invocation {
+  private readonly vm: QuickJSContext;
+  private readonly pending = new Set<QuickJSDeferredPromise>();
+  private readonly failures = new Map<QuickJSHandle, BrowserStepFailure>();
+  private readonly output: string[] = [];
+  private readonly images: Image[] = [];
+  private readonly screenshots = new Map<string, Image>();
+  private screenshotBytes = 0;
+  private imageBytes = 0;
+  private outputChars = 0;
+  private outputTruncated = false;
+  private attempts = 0;
+  private steps = 0;
+  private inFlight = false;
+  private fatal?: Error;
+  private queue = Promise.resolve();
+  private wake = Promise.withResolvers<void>();
+
+  constructor(
+    private readonly context: SessionContext,
+    readonly signal: AbortSignal,
+    private readonly call: BrowserCall,
+    private readonly currentStep?: () => BrowserStepFailure | undefined,
+  ) {
+    this.vm = context.vm;
+  }
+
+  log(text: string): void {
+    const available = this.output.length < 100 ? 12000 - this.outputChars : 0;
+    if (text.length > available || !available) this.outputTruncated = true;
+    if (!available) return;
+    this.output.push(text.slice(0, available));
+    this.outputChars += Math.min(available, text.length);
+  }
+
+  /** Newest console lines for a running snapshot. Counts code points, so a cut never splits an emoji. */
+  recentLogs(): { lines: string[]; truncated: boolean } {
+    const lines: string[] = [];
+    let used = 0;
+    for (let index = this.output.length - 1; index >= 0 && lines.length < LIVE_LOG_LINES; index--) {
+      const room = LIVE_LOG_CHARS - used;
+      if (room < 1) break;
+      const line = this.output[index]!;
+      const points = [...line];
+      const take = Math.min(points.length, room);
+      lines.push(take === points.length ? line : points.slice(0, take).join(""));
+      used += take;
+      if (take < points.length) break;
+    }
+    lines.reverse();
+    const offset = this.output.length - lines.length;
+    return {
+      lines,
+      truncated:
+        this.outputTruncated ||
+        offset > 0 ||
+        lines.some((line, index) => line !== this.output[offset + index]),
+    };
+  }
+
+  // Base64 and its JSON copies can exceed the guest heap. Expose a turn-local reference instead.
+  private capture(value: unknown): unknown {
+    if (!object(value)) return value;
+    if (object(value.observation) && typeof value.observation.image_base64 === "string")
+      return { ...value, observation: this.capture(value.observation) };
+    if (typeof value.image_base64 !== "string") return value;
+    const { image_base64, ...metadata } = value;
+    this.screenshotBytes += Buffer.byteLength(image_base64, "base64");
+    if (this.screenshotBytes > MAX_MESSAGE_BYTES) throw new Error("Screenshot budget exhausted");
+    const image_id = "img_" + randomBytes(6).toString("base64url");
+    this.screenshots.set(image_id, {
+      image_base64,
+      mime_type: typeof value.mime_type === "string" ? value.mime_type : "image/png",
+    });
+    return { ...metadata, image_id };
+  }
+
+  display(text: string): void {
+    const input: unknown = JSON.parse(text);
+    const image =
+      object(input) && typeof input.image_id === "string" ? this.screenshots.get(input.image_id) : input;
+    if (
+      !object(image) ||
+      typeof image.image_base64 !== "string" ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(image.image_base64)
+    )
+      throw new Error("display requires a screenshot from this execution");
+    const bytes = Buffer.byteLength(image.image_base64, "base64");
+    if (this.images.length >= 100 || this.imageBytes + bytes > MAX_IMAGE_BYTES)
+      throw new Error("Displayed images exceed the image budget");
+    this.imageBytes += bytes;
+    this.images.push({
+      image_base64: image.image_base64,
+      mime_type: typeof image.mime_type === "string" ? image.mime_type : "image/png",
+    });
+  }
+
+  request(text: string): QuickJSHandle {
+    if (Buffer.byteLength(text) > MAX_BYTES) throw new Error("Browser request exceeds one MiB");
+    const request: unknown = JSON.parse(text);
+    if (
+      !object(request) ||
+      typeof request.method !== "string" ||
+      !METHODS.has(request.method) ||
+      !object(request.args)
+    )
+      throw new Error("Invalid browser call. Use help() for methods and pass an options object.");
+    const { method, args } = request;
+    if (method === "api" && args.method === "reset")
+      throw new Error("Only the host can reset a browser session");
+    if (++this.attempts > MAX_STEPS) throw new Error("Browser execution exceeds 1000 steps");
+    const deferred = this.vm.newPromise();
+    this.pending.add(deferred);
+    // Defer dispatch until the guest yields. A synchronous return must not start an unawaited action.
+    this.queue = this.queue.then(async () => {
+      if (this.stopped) return;
+      try {
+        let value: unknown;
+        if (method === "sleep") {
+          const ms = args.ms;
+          if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 10000)
+            throw new Error("page.sleep requires an integer from 0 to 10000 milliseconds");
+          await sleep(ms, undefined, { signal: this.signal });
+        } else {
+          this.inFlight = true;
+          try {
+            value = await this.call(method, args);
+            this.steps++;
+          } catch (error) {
+            if (
+              !(error instanceof BrowserStepError) ||
+              (error.failure.status === "outcome_unknown" && !error.canContinue) ||
+              error.failure.status === "cancelled" ||
+              /^(session_|device_|unauthorized$|forbidden$|capability_unavailable$|operation_cancelled$|revoked$)/.test(
+                error.failure.error.code,
+              )
+            )
+              this.fatal = error instanceof Error ? error : new Error(String(error));
+            throw error;
+          } finally {
+            this.inFlight = false;
+          }
+        }
+        if (this.stopped) return;
+        const json = JSON.stringify(this.capture(value) ?? null);
+        if (Buffer.byteLength(json) > MAX_BYTES) throw new Error("Browser result exceeds the RPC budget");
+        const handle = this.vm.newString(json);
+        deferred.resolve(handle);
+        handle.dispose();
+      } catch (error) {
+        if (this.stopped) return;
+        const handle = this.vm.newError(error instanceof Error ? error.message : String(error));
+        if (error instanceof BrowserStepError) {
+          const {
+            operation_id,
+            status,
+            method,
+            error: { code, cause },
+          } = error.failure;
+          for (const [key, value] of Object.entries({ operation_id, status, method, code })) {
+            const field = this.vm.newString(value);
+            this.vm.setProp(handle, key, field);
+            field.dispose();
+          }
+          if (cause) {
+            const diagnostic = this.vm.newObject();
+            for (const [key, value] of Object.entries(cause)) {
+              const field = this.vm.newString(value);
+              this.vm.setProp(diagnostic, key, field);
+              field.dispose();
+            }
+            this.vm.setProp(handle, "cause", diagnostic);
+            diagnostic.dispose();
+          }
+          // Only the uncaught guest error itself can supply a step receipt. A later throw is unrelated.
+          this.failures.set(handle, error.failure);
+        }
+        deferred.reject(handle);
+        if (!this.failures.has(handle)) handle.dispose();
+      } finally {
+        if (!this.stopped) this.pending.delete(deferred);
+        this.wake.resolve();
+      }
+    });
+    return deferred.handle;
+  }
+
+  private get stopped(): boolean {
+    return this.context.active !== this || this.signal.aborted || !!this.fatal;
+  }
+
+  private result(): JsonObject {
+    return {
+      output: this.output,
+      ...(this.outputTruncated ? { output_truncated: true } : {}),
+      ...(this.images.length ? { images: this.images } : {}),
+      steps_completed: this.steps,
+    };
+  }
+
+  async execute(code: string): Promise<JsonObject> {
+    const { vm, context } = this;
+    let root: QuickJSHandle | undefined;
+    let exhausted = false;
+    const abort = () => this.wake.resolve();
+    this.signal.addEventListener("abort", abort, { once: true });
+    context.active = this;
+    try {
+      context.cpuDeadline = Date.now() + 250;
+      root = vm.unwrapResult(
+        vm.evalCode(
+          // One extra character distinguishes a full result from a preview without copying large strings to Node.
+          `(async () => {
+            const value = await (async () => {${code}\n})();
+            return (JSON.stringify(value) ?? "null").slice(0, ${PREVIEW_CHARS + 1});
+          })()`,
+          "browser-exec.js",
+        ),
+      );
+      for (;;) {
+        if (this.fatal) throw this.fatal;
+        if (this.signal.aborted) throw this.signal.reason;
+        context.cpuDeadline = Date.now() + 250;
+        const jobs = vm.runtime.executePendingJobs(100);
+        if (jobs.error) {
+          const message = vm.dump(jobs.error) as { message?: string };
+          jobs.error.dispose();
+          throw new Error(message?.message ?? "Browser code interrupted");
+        }
+        const settled = vm.getPromiseState(root);
+        if (settled.type === "rejected") {
+          try {
+            for (const [handle, failure] of this.failures)
+              if (vm.eq(settled.error, handle)) throw new BrowserStepError(failure);
+            const error = vm.dump(settled.error) as { name?: string; message?: string } | string;
+            if (
+              typeof error === "object" &&
+              error?.name === "ReferenceError" &&
+              /^'(fetch|document|window)' is not defined$/.test(error.message ?? "")
+            )
+              throw new Error(
+                error.message +
+                  " in QuickJS. Run web APIs inside await page.evaluate(fn, arg) and pass data through arg.",
+              );
+            if (
+              typeof error === "object" &&
+              error?.name === "ReferenceError" &&
+              error.message === "'setTimeout' is not defined"
+            )
+              throw new Error(
+                "setTimeout is unavailable in QuickJS. Use await page.wait({selector: '#ready'}) for a condition or await page.sleep(ms) for a delay.",
+              );
+            exhausted =
+              typeof error === "object" &&
+              error?.name === "InternalError" &&
+              error.message === "out of memory";
+            const failed = typeof error === "string" ? error : (error?.message ?? "Browser code failed");
+            // QuickJS omits the callee name. Keep that text and point at help().
+            const hinted =
+              typeof error === "object" && error?.name === "TypeError" && failed === "not a function"
+                ? failed + " Look up with help()."
+                : failed;
+            throw new Error(hinted);
+          } finally {
+            settled.error.dispose();
+          }
+        }
+        if (settled.type === "fulfilled") {
+          const json = vm.getString(settled.value);
+          settled.value.dispose();
+          if (this.pending.size || vm.runtime.hasPendingJob())
+            throw new Error("Await every browser operation before returning");
+          return {
+            ...this.result(),
+            ...(json.length <= PREVIEW_CHARS
+              ? { value: JSON.parse(json) as unknown }
+              : { value: null, value_truncated: true, value_preview: json.slice(0, PREVIEW_CHARS) }),
+          };
+        }
+        if (vm.runtime.hasPendingJob()) await yieldToHost();
+        else {
+          await this.wake.promise;
+          this.wake = Promise.withResolvers<void>();
+        }
+      }
+    } catch (error) {
+      const failure = error instanceof BrowserStepError ? error.failure : undefined;
+      const step = failure ?? (this.inFlight ? this.currentStep?.() : undefined);
+      const cancelled = this.signal.aborted || failure?.status === "cancelled";
+      const reason = this.signal.reason;
+      const timeoutStep =
+        step?.method === "evaluate" &&
+        reason instanceof BridgeError &&
+        reason.code === "browser_execution_timeout"
+          ? step
+          : undefined;
+      const unknown =
+        step?.status === "outcome_unknown" || (this.inFlight && !step) || (this.fatal && !failure);
+      const message = error instanceof Error ? error.message : String(error);
+      // A saved resolver can revive an interrupted async function during a subsequent execution.
+      const reset = cancelled || context.interrupted || vm.runtime.hasPendingJob() || exhausted;
+      throw new BrowserRuntimeError(
+        (failure ?? timeoutStep)?.error.code ?? (cancelled ? "operation_cancelled" : "browser_code_failed"),
+        this.signal.aborted &&
+          !(this.signal.reason instanceof Error && this.signal.reason.name !== "AbortError")
+          ? "Browser code cancelled; inspect completed steps"
+          : ((failure ?? timeoutStep)?.error.message ?? message),
+        {
+          ...this.result(),
+          ...(step ? { failed_step: step } : {}),
+          ...(reset ? { runtime_reset: true } : {}),
+        },
+        unknown
+          ? "outcome_unknown"
+          : cancelled
+            ? "cancelled"
+            : failure && !this.steps
+              ? failure.status
+              : "failed",
+      );
+    } finally {
+      context.active = undefined;
+      this.signal.removeEventListener("abort", abort);
+      root?.dispose();
+      for (const promise of this.pending) promise.dispose();
+      for (const handle of this.failures.keys()) handle.dispose();
+    }
+  }
+}
+
 /** QuickJS exposes only JSON RPC to the session's browser, never Node globals. */
 export class BrowserRuntime {
-  private readonly states = new Map<string, string>();
+  private readonly contexts = new Map<string, SessionContext>();
   private readonly active = new Map<string, AbortController>();
 
+  has(sessionId: string): boolean {
+    return this.contexts.has(sessionId);
+  }
+
+  recentLogs(sessionId: string): { lines: string[]; truncated: boolean } {
+    return this.contexts.get(sessionId)?.active?.recentLogs() ?? { lines: [], truncated: false };
+  }
+
+  reset(sessionId: string): boolean {
+    if (this.active.has(sessionId))
+      throw new BrowserRuntimeError("session_busy", "Browser code is already running", {}, "refused");
+    const context = this.contexts.get(sessionId);
+    if (!context) return false;
+    this.contexts.delete(sessionId);
+    context.dispose();
+    return true;
+  }
+
   close(sessionId: string): void {
-    this.active.get(sessionId)?.abort();
-    this.states.delete(sessionId);
+    const controller = this.active.get(sessionId);
+    if (controller) controller.abort();
+    else this.reset(sessionId);
   }
 
   closeAll(): void {
-    for (const controller of this.active.values()) controller.abort();
-    this.states.clear();
+    for (const id of new Set([...this.contexts.keys(), ...this.active.keys()])) this.close(id);
   }
 
   async run(
@@ -51,264 +482,38 @@ export class BrowserRuntime {
   ): Promise<JsonObject> {
     if (this.active.has(sessionId))
       throw new BrowserRuntimeError("session_busy", "Browser code is already running", {}, "refused");
-    if (Buffer.byteLength(code, "utf8") > 65536)
+    if (Buffer.byteLength(code) > 65536)
       throw new BrowserRuntimeError("invalid_code", "Code exceeds 65536 bytes", {}, "refused");
-    if (signal.aborted)
-      throw new BrowserRuntimeError("operation_cancelled", "Browser code cancelled", {}, "cancelled");
-    if (!this.states.has(sessionId) && this.states.size >= 64)
-      throw new BrowserRuntimeError(
-        "runtime_full",
-        "Close an idle browser session before starting another",
-        {},
-        "refused",
-      );
     const controller = new AbortController();
+    const combined = AbortSignal.any([signal, controller.signal]);
     this.active.set(sessionId, controller);
-    const abort = () => controller.abort(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    let QuickJS;
+    let discard = false;
     try {
-      QuickJS = await getQuickJS();
-      if (controller.signal.aborted)
-        throw new BrowserRuntimeError(
-          "operation_cancelled",
-          "Browser code cancelled during initialization",
-          {},
-          "cancelled",
-        );
-    } catch (error) {
-      signal.removeEventListener("abort", abort);
-      this.active.delete(sessionId);
-      throw error;
-    }
-    const runtime = QuickJS.newRuntime();
-    runtime.setMemoryLimit(16 * 1024 * 1024);
-    runtime.setMaxStackSize(512 * 1024);
-    let cpuDeadline = Date.now() + 250;
-    runtime.setInterruptHandler(() => controller.signal.aborted || Date.now() >= cpuDeadline);
-    const vm = runtime.newContext();
-    const deferred = new Set<QuickJSDeferredPromise>();
-    let steps = 0;
-    let pendingCalls = 0;
-    let inFlight = false;
-    let uncertain = false;
-    let failedStep: BrowserStepFailure | undefined;
-    let stopped = false;
-    let fatal: Error | undefined;
-    let queue = Promise.resolve();
-    const rpc = vm.newFunction("__rpc", (requestHandle) => {
-      const promise = vm.newPromise();
-      deferred.add(promise);
-      let request: { method: string; args: JsonObject };
-      try {
-        const text = vm.getString(requestHandle);
-        if (Buffer.byteLength(text, "utf8") > MAX_BYTES) throw new Error("Browser request exceeds one MiB");
-        request = JSON.parse(text) as typeof request;
-        if (!METHODS.has(request.method) || !request.args || typeof request.args !== "object")
-          throw new Error("Unsupported browser method");
-      } catch (error) {
-        const handle = vm.newError(String(error));
-        promise.reject(handle);
-        handle.dispose();
-        return promise.handle;
-      }
-      pendingCalls++;
-      queue = queue.then(async () => {
-        if (stopped || controller.signal.aborted || fatal) return;
-        try {
-          if (steps >= MAX_STEPS) throw new Error("Browser execution exceeds 1000 steps");
-          let value: unknown;
-          if (request.method === "sleep") {
-            const ms = request.args.ms;
-            if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 10000)
-              throw new Error("page.sleep requires an integer from 0 to 10000 milliseconds");
-            await sleep(ms, undefined, { signal: controller.signal });
-          } else {
-            inFlight = true;
-            try {
-              value = await call(request.method, request.args);
-              steps++;
-            } catch (error) {
-              if (error instanceof BrowserStepError) {
-                failedStep = error.failure;
-                uncertain = failedStep.status === "outcome_unknown";
-              } else uncertain = true;
-              throw error;
-            } finally {
-              inFlight = false;
-            }
-          }
-          if (stopped || controller.signal.aborted) return;
-          const json = JSON.stringify(value ?? null);
-          if (Buffer.byteLength(json, "utf8") > MAX_BYTES) throw new Error("Browser result exceeds one MiB");
-          const handle = vm.newString(json);
-          promise.resolve(handle);
-          handle.dispose();
-          pendingCalls--;
-        } catch (error) {
-          fatal = error instanceof Error ? error : new Error(String(error));
-          if (!stopped && !controller.signal.aborted) {
-            const handle = vm.newError(fatal.message);
-            promise.reject(handle);
-            handle.dispose();
-          }
-        }
-      });
-      return promise.handle;
-    });
-    vm.setProp(vm.global, "__rpc", rpc);
-    rpc.dispose();
-    const source = `
-      (async () => {
-        const invoke = async (method, args = {}) => JSON.parse(await __rpc(JSON.stringify({method,args})));
-        const state = JSON.parse(${JSON.stringify(this.states.get(sessionId) ?? "{}")});
-        const output = [];
-        let outputChars = 0;
-        const log = (...items) => {
-          if (output.length >= 100 || outputChars >= 12000) return;
-          const text = items.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ').slice(0, 12000-outputChars);
-          outputChars += text.length; output.push(text);
-        };
-        const console = Object.freeze({log, info:log, warn:log, error:log});
-        const scope = frame_selector => {
-          const scoped = args => frame_selector === undefined ? args : {...args,frame_selector};
-          const locator = selector => {
-            const act = (action, {verify, ...options} = {}) => invoke('locate_act', scoped({
-              selector, action:{...options,...action}, ...(verify === undefined ? {} : {verify:verify?.frame_selector === undefined ? scoped(verify) : verify})
-            }));
-            const actions = {
-              click: options => act({type:'click'},options),
-              fill: (text, options) => act({type:'fill',text},options),
-              press: (key, options) => act({type:'press',key},options),
-              select: (values, options) => act({type:'select',values:Array.isArray(values)?values:[values]},options),
-              hover: options => act({type:'hover'},options),
-              scroll: (delta_y, delta_x = 0, options) => act({type:'scroll',delta_x,delta_y},options)
-            };
-            if (typeof selector !== 'string') return Object.freeze(actions);
-            return Object.freeze({...actions,
-              read: (options = {}) => invoke('read',scoped({...options,selector})),
-              waitFor: (options = {}) => invoke('wait',scoped({...options,selector}))
-            });
-          };
-          return Object.freeze({
-            read: (options = {}) => invoke('read',scoped(options)),
-            wait: (options = {}) => invoke('wait',scoped(options)),
-            evaluate: async (expression, arg, {timeout_ms} = {}) => {
-              const source = typeof expression === 'function' ? '('+expression.toString()+')('+JSON.stringify(arg ?? null)+')' : expression;
-              return (await invoke('evaluate',scoped({expression:source,timeout_ms}))).value;
-            },
-            locator
-          });
-        };
-        const page = Object.freeze({
-          ...scope(undefined),
-          sleep: ms => invoke('sleep',{ms}),
-          goto: url => invoke('open',{url}),
-          observe: (options = {}) => invoke('observe',options),
-          frameLocator: selector => scope(selector)
-        });
-        try {
-          const value = await (async () => {${code}\n})();
-          return JSON.stringify({ok:true,value:value ?? null,state,output});
-        } catch (error) {
-          return JSON.stringify({ok:false,error:String(error && error.message || error),state,output});
-        }
-      })()
-    `;
-    let promiseHandle;
-    let output: unknown[] = [];
-    const deadline = Date.now() + 120000;
-    try {
-      cpuDeadline = Date.now() + 250;
-      promiseHandle = vm.unwrapResult(vm.evalCode(source, "browser-exec.js"));
-      for (;;) {
-        if (fatal && (!controller.signal.aborted || fatal instanceof BrowserStepError)) throw fatal;
-        if (controller.signal.aborted) {
-          failedStep ??= currentStep?.();
+      let context = this.contexts.get(sessionId);
+      if (!context) {
+        const quickJS = await getQuickJS();
+        if (combined.aborted)
+          throw new BrowserRuntimeError("operation_cancelled", "Browser code cancelled", {}, "cancelled");
+        if (this.contexts.size >= 64)
           throw new BrowserRuntimeError(
-            "operation_cancelled",
-            controller.signal.reason instanceof Error && controller.signal.reason.name !== "AbortError"
-              ? controller.signal.reason.message
-              : "Browser code cancelled; inspect completed steps",
-            {
-              steps_completed: steps,
-              output,
-              ...(failedStep ? { failed_step: failedStep } : {}),
-            },
-            inFlight || uncertain ? "outcome_unknown" : "cancelled",
+            "runtime_full",
+            "Close an idle browser session before starting another",
+            {},
+            "refused",
           );
-        }
-        if (Date.now() > deadline) throw new Error("Browser execution exceeded 120 seconds");
-        cpuDeadline = Date.now() + 250;
-        const jobs = runtime.executePendingJobs(100);
-        if (jobs.error) {
-          const message = vm.dump(jobs.error) as { message?: string };
-          jobs.error.dispose();
-          throw new Error(message?.message ?? "Browser code interrupted");
-        }
-        const settled = vm.getPromiseState(promiseHandle);
-        if (settled.type === "rejected") {
-          const message = vm.dump(settled.error) as { message?: string };
-          settled.error.dispose();
-          throw new Error(message?.message ?? "Browser code failed");
-        }
-        if (settled.type === "fulfilled") {
-          const json = vm.getString(settled.value);
-          settled.value.dispose();
-          if (Buffer.byteLength(json, "utf8") > MAX_BYTES)
-            throw new Error("Code result/state exceeds one MiB");
-          const result = JSON.parse(json) as {
-            ok: boolean;
-            value?: unknown;
-            state: unknown;
-            output: unknown[];
-            error?: string;
-          };
-          output = result.output;
-          const state = JSON.stringify(result.state);
-          if (!state || Buffer.byteLength(state, "utf8") > MAX_BYTES)
-            throw new Error("State exceeds one MiB");
-          if (!controller.signal.aborted) this.states.set(sessionId, state);
-          if (fatal) throw fatal;
-          if (!result.ok) throw new Error(result.error ?? "Browser code failed");
-          if (pendingCalls) throw new Error("Await every browser operation before returning");
-          const valueText = JSON.stringify(result.value ?? null);
-          return {
-            ...(valueText.length <= 24000
-              ? { value: result.value ?? null }
-              : { value: null, value_truncated: true, value_preview: valueText.slice(0, 24000) }),
-            output,
-            steps_completed: steps,
-          };
-        }
-        await new Promise<void>((resolve) => setTimeout(resolve, 10));
+        context = new SessionContext(quickJS);
+        this.contexts.set(sessionId, context);
       }
+      if (combined.aborted)
+        throw new BrowserRuntimeError("operation_cancelled", "Browser code cancelled", {}, "cancelled");
+      return await new Invocation(context, combined, call, currentStep).execute(code);
     } catch (error) {
-      if (error instanceof BrowserRuntimeError) throw error;
-      const code = failedStep?.error.code ?? "browser_code_failed";
-      const message = failedStep?.error.message ?? (error instanceof Error ? error.message : String(error));
-      if (inFlight) failedStep ??= currentStep?.();
-      throw new BrowserRuntimeError(
-        code,
-        message,
-        {
-          steps_completed: steps,
-          output,
-          ...(failedStep ? { failed_step: failedStep } : {}),
-        },
-        inFlight || uncertain ? "outcome_unknown" : failedStep && steps === 0 ? failedStep.status : "failed",
-      );
+      discard = error instanceof BrowserRuntimeError && error.result.runtime_reset === true;
+      throw error;
     } finally {
-      stopped = true;
-      controller.abort();
-      // Late browser replies only see stopped=true; no subsequent RPC or VM
-      // access is allowed. The control layer cancels any already dispatched work.
-      promiseHandle?.dispose();
-      for (const promise of deferred) if (promise.alive) promise.dispose();
-      vm.dispose();
-      runtime.dispose();
-      signal.removeEventListener("abort", abort);
       this.active.delete(sessionId);
+      if (discard || controller.signal.aborted) this.reset(sessionId);
+      controller.abort();
     }
   }
 }

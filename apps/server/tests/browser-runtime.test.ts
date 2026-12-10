@@ -87,7 +87,7 @@ test("locator actions carry verification options and only CSS locators expose CS
   runtime.closeAll();
 });
 
-test("browser code cannot access Node, host network, or other run globals", async () => {
+test("browser code sees only its own session globals and cannot access Node or the host network", async () => {
   const runtime = new BrowserRuntime();
   const call = async () => ({});
   const result = await runtime.run(
@@ -98,7 +98,8 @@ test("browser code cannot access Node, host network, or other run globals", asyn
     signal(),
   );
   assert.deepEqual(result.value, ["undefined", "undefined", "undefined", "undefined"]);
-  assert.equal((await runtime.run("task", "return typeof secret;", call, signal())).value, "undefined");
+  assert.equal((await runtime.run("task", "return secret;", call, signal())).value, 42);
+  assert.equal((await runtime.run("other", "return typeof secret;", call, signal())).value, "undefined");
   await assert.rejects(runtime.run("task", "return await import('node:fs');", call, signal()), /module/i);
   runtime.closeAll();
 });
@@ -263,8 +264,10 @@ test("session concurrency is refused and log output stays bounded", async () => 
     runtime.run("task", "return 1;", async () => ({}), signal()),
     /already running/,
   );
+  assert.throws(() => runtime.reset("task"), /already running/);
   runtime.close("task");
   await assert.rejects(task, /cancelled/);
+  assert.equal(runtime.has("task"), false);
   const result = await runtime.run(
     "task",
     `for(let i=0;i<1000;i++) console.log('x'.repeat(1000));`,
@@ -272,6 +275,7 @@ test("session concurrency is refused and log output stays bounded", async () => 
     signal(),
   );
   assert.ok(JSON.stringify(result.output).length < 13000);
+  assert.equal(result.output_truncated, true);
   runtime.closeAll();
 });
 
@@ -399,4 +403,246 @@ test("browser script preserves the failed step receipt and classifies partial ex
     },
   );
   runtime.closeAll();
+});
+
+test("saved closures retain state but use the next invocation's RPC and console", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  const initial = async () => ({ value: "first" });
+  assert.equal(runtime.reset("s"), false);
+  const first = await runtime.run(
+    "s",
+    `
+    const local = 7;
+    const saved = state;
+    globalThis.read = async () => {
+      console.log("reading",local);
+      return [await page.evaluate(() => document.title),saved === state,saved.n];
+    };
+    state.n = 1;
+    return await read();`,
+    initial,
+    signal(),
+  );
+  assert.deepEqual(first, { value: ["first", true, 1], steps_completed: 1, output: ["reading 7"] });
+  assert.equal(runtime.has("s"), true);
+  const second = await runtime.run(
+    "s",
+    `
+    const local = 12;
+    state.n = local;
+    return await read();`,
+    async () => ({ value: "second" }),
+    signal(),
+  );
+  assert.deepEqual(second, { value: ["second", true, 12], steps_completed: 1, output: ["reading 7"] });
+  await assert.rejects(runtime.run("s", 'state.n++; throw Error("ordinary")', initial, signal()), /ordinary/);
+  assert.deepEqual((await runtime.run("s", "return [typeof local,state.n];", initial, signal())).value, [
+    "undefined",
+    13,
+  ]);
+  assert.equal(runtime.reset("s"), true);
+  assert.equal(runtime.has("s"), false);
+  assert.deepEqual(await runtime.run("s", "return [typeof read,state];", initial, signal()), {
+    value: ["undefined", {}],
+    output: [],
+    steps_completed: 0,
+  });
+});
+
+test("known step errors can be handled without poisoning later returns and failures", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  const receipt = {
+    operation_id: "op_wait",
+    method: "wait",
+    status: "failed" as const,
+    error: { code: "wait_timeout", message: "Not visible" },
+  };
+  const call = async (method: string) => {
+    if (method === "wait") throw new BrowserStepError(receipt);
+    return { text: "Page 1" };
+  };
+  const probe = `try { await page.wait({selector:"#missing"}); }
+    catch (e) { console.log(e.code,e.status,e.operation_id,e.method); }`;
+  const result = await runtime.run("s", probe + "return await page.read();", call, signal());
+  assert.deepEqual(result, {
+    value: { text: "Page 1" },
+    steps_completed: 1,
+    output: ["wait_timeout failed op_wait wait"],
+  });
+  await assert.rejects(
+    runtime.run("s", probe + 'throw Error("different");', call, signal()),
+    (e: unknown) => {
+      assert.ok(e instanceof BrowserRuntimeError);
+      assert.equal(e.message, "different");
+      assert.equal(e.result.failed_step, undefined);
+      return true;
+    },
+  );
+});
+
+test("unknown delivery, cancellation and lost authorization stop even a catch-and-retry script", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  for (const [status, code] of [
+    ["outcome_unknown", "evaluation_timeout"],
+    ["cancelled", "operation_cancelled"],
+    ["refused", "unauthorized"],
+  ] as const) {
+    let calls = 0;
+    const receipt = {
+      operation_id: "op_write",
+      method: "locate_act",
+      status,
+      error: { code, message: "Stopped" },
+    };
+    await assert.rejects(
+      runtime.run(
+        "s",
+        `
+      try { await page.locator("#save").click(); }
+      catch { await page.locator("#retry").click(); }`,
+        async () => {
+          calls++;
+          throw new BrowserStepError(receipt);
+        },
+        signal(),
+      ),
+      (e: unknown) => {
+        assert.ok(e instanceof BrowserRuntimeError);
+        assert.equal(e.status, status);
+        assert.deepEqual(e.result.failed_step, receipt);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+  }
+});
+
+test("late replies cannot resume cancelled code in a new context", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  const ctl = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<unknown>();
+  const first = runtime.run(
+    "s",
+    `state.step=1; await page.read(); state.step++; await page.locator("#late").click();`,
+    async () => {
+      entered.resolve();
+      return reply.promise;
+    },
+    ctl.signal,
+  );
+  await entered.promise;
+  ctl.abort();
+  await assert.rejects(first, (error: unknown) => {
+    assert.ok(error instanceof BrowserRuntimeError);
+    assert.equal(error.result.runtime_reset, true);
+    return true;
+  });
+  assert.equal(runtime.has("s"), false);
+  let calls = 0;
+  const next = runtime.run(
+    "s",
+    "await page.sleep(5); return state.step;",
+    async () => {
+      calls++;
+      return {};
+    },
+    signal(),
+  );
+  reply.resolve({ text: "old" });
+  assert.equal((await next).value, null);
+  assert.equal(calls, 0);
+});
+
+test("a full-size screenshot stays out of QuickJS and only display emits image data", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  const image = { image_base64: Buffer.alloc(4 * 1024 * 1024).toString("base64"), mime_type: "image/png" };
+  const call = async () => image;
+  const result = await runtime.run(
+    "s",
+    "globalThis.shot = await page.screenshot(); display(shot); return shot;",
+    call,
+    signal(),
+  );
+  assert.deepEqual(result.images, [image]);
+  assert.ok(JSON.stringify(result.value).length < 200);
+  await assert.rejects(runtime.run("s", "display(shot);", call, signal()), /screenshot/);
+  assert.equal((await runtime.run("s", "return 10;", call, signal())).images, undefined);
+});
+
+test("interrupted code and unfinished microtasks cannot lend work to another invocation", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  const ctl = new AbortController();
+  let dispatched = 0;
+  const call = async () => {
+    dispatched++;
+    return {};
+  };
+  await runtime.run("s", "state.count=1;", call, signal());
+  const pending = runtime.run(
+    "s",
+    `
+    await new Promise(resolve => globalThis.resume = resolve);
+    await page.locator("#submit").click();`,
+    call,
+    ctl.signal,
+  );
+  ctl.abort();
+  await assert.rejects(pending, /cancelled/);
+  assert.equal((await runtime.run("s", "return typeof resume;", call, signal())).value, "undefined");
+  await assert.rejects(
+    runtime.run(
+      "s",
+      `
+    const spin = () => Promise.resolve().then(spin);
+    spin();
+    return 1;`,
+      call,
+      signal(),
+    ),
+    /Await every browser operation/,
+  );
+  assert.equal(runtime.has("s"), false);
+  assert.equal(dispatched, 0);
+});
+
+test("host reset cannot be sent through the guest RPC bridge", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  let calls = 0;
+  await assert.rejects(
+    runtime.run(
+      "s",
+      `
+    await __rpc(JSON.stringify({method:"api",args:{method:"reset"}}));`,
+      async () => {
+        calls++;
+      },
+      signal(),
+    ),
+    /host can reset/,
+  );
+  assert.equal(calls, 0);
+});
+
+test("large output is clipped in the VM and a normal error never clears saved values", async (t) => {
+  const runtime = new BrowserRuntime();
+  t.after(() => runtime.closeAll());
+  const call = async () => ({});
+  const result = await runtime.run(
+    "s",
+    'globalThis.large="x".repeat(4*1024*1024); return large;',
+    call,
+    signal(),
+  );
+  assert.equal(result.value_truncated, true);
+  assert.equal(String(result.value_preview).length, 24000);
+  await assert.rejects(runtime.run("s", 'throw Error("out of memory");', call, signal()), /out of memory/);
+  assert.equal((await runtime.run("s", "return large.length;", call, signal())).value, 4 * 1024 * 1024);
 });

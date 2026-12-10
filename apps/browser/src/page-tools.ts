@@ -1,7 +1,7 @@
 /** Bounded, read-only discovery of visible pointer affordances absent from semantic AX controls. */
-export function capturePointerTargets() {
+export function capturePointerTargets(root: Element = document.body) {
   const targets: HTMLElement[] = [];
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let scanned = 0,
     truncated = false;
   while (walker.nextNode()) {
@@ -127,6 +127,27 @@ export function hitsInputTarget(element: Element, x: number, y: number, exact: b
     exact = true;
   }
 }
+/** Check the original viewport point again after mousemove handlers have run. Never scroll here. */
+export function pointerStillHits(this: Node, x: number, y: number, hit = hitsInputTarget) {
+  const element = this.nodeType === 1 ? (this as Element) : this.parentElement;
+  if (!element?.isConnected) return false;
+  let win = element.ownerDocument.defaultView;
+  const frames: Element[] = [];
+  while (win && win !== win.top) {
+    const frame: Element | null = win.frameElement;
+    if (!frame) return false;
+    frames.push(frame);
+    win = frame.ownerDocument.defaultView;
+  }
+  for (const frame of frames.reverse()) {
+    if (!hit(frame, x, y, true)) return false;
+    const rect = frame.getBoundingClientRect();
+    x -= rect.left + frame.clientLeft;
+    y -= rect.top + frame.clientTop;
+  }
+  return hit(element, x, y, this.nodeType === 3);
+}
+
 /** Pure validation runs before focus/scroll or native input, so a known refusal keeps the task tab. */
 export function validateInput(this: Node, action: string, hitTest = hitsInputTarget): string | null {
   if (this.nodeType === 9)
@@ -266,8 +287,191 @@ export function selectValues(this: HTMLSelectElement, values: string[]) {
   this.dispatchEvent(new win.Event("change", { bubbles: true }));
   return [...this.selectedOptions].map((option) => option.value);
 }
+/**
+ * Visible text for this scope, plus one optional note of at most 400 characters.
+ * The note lists declared aria-current, aria-sort, and aria-busy values, a short
+ * visible label for a non-form link, header cell, or button, and a table id,
+ * header text, and row count. It skips form values. If the note throws, the text
+ * read, truncation flag, and base URI are still returned.
+ * Call it on the scoped element, or with no receiver to read document.body.
+ */
+export function capturePageEvidence(this: HTMLElement | undefined, limit: number) {
+  const host = this;
+  const scoped = !!host && typeof host.isConnected === "boolean";
+  if (scoped && host && !host.isConnected) return null;
+  const text = scoped && host ? host.innerText || "" : document.body?.innerText || "";
+  const evidence = {
+    text: text.slice(0, limit),
+    truncated: text.length > limit,
+    base_uri: document.baseURI,
+  };
+  const root = scoped && host ? host : document.body;
+  try {
+    if (!root || typeof root.querySelectorAll !== "function") return evidence;
+    const parts: string[] = [];
+    let more = false;
+    // querySelectorAll does not include the element it is called on.
+    const nodes: Element[] = typeof root.getAttribute === "function" ? [root] : [];
+    const marked = root.querySelectorAll("[aria-current],[aria-sort],[aria-busy]");
+    if (marked.length > 6 - nodes.length) more = true;
+    for (let index = 0; index < marked.length && nodes.length < 6; index++) nodes.push(marked[index]!);
+    for (let index = 0; index < nodes.length; index++) {
+      const el = nodes[index]!;
+      if (typeof el.getAttribute !== "function") continue;
+      const bits: string[] = [];
+      const names = ["aria-current", "aria-sort", "aria-busy"];
+      for (let nameIndex = 0; nameIndex < names.length; nameIndex++) {
+        const name = names[nameIndex]!;
+        const value = el.getAttribute(name);
+        if (value !== null) bits.push(name + "=" + value.replace(/\s+/g, " ").trim().slice(0, 24));
+      }
+      if (!bits.length) continue;
+      const tag = el.localName || "el";
+      let label = "";
+      if (
+        (tag === "a" || tag === "th" || tag === "button") &&
+        !(typeof el.querySelector === "function" && el.querySelector("input,textarea,select"))
+      )
+        label = ((el as HTMLElement).innerText || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 24)
+          .replace(/[|;]/g, "/");
+      const id = el.id ? "#" + el.id.slice(0, 32) : "";
+      const item = (tag + id + " " + bits.join(" ") + (label ? " " + label : "")).slice(0, 120);
+      if (parts.length >= 8) more = true;
+      else parts.push(item);
+    }
+    const tables: Element[] = root.localName === "table" ? [root] : [];
+    const nested = root.querySelectorAll("table");
+    if (nested.length + tables.length > 3) more = true;
+    for (let index = 0; index < nested.length && tables.length < 3; index++) tables.push(nested[index]!);
+    for (let index = 0; index < tables.length; index++) {
+      const html = tables[index] as HTMLTableElement;
+      let head = html.tHead?.rows[0];
+      const first = html.rows?.[0];
+      if (!head && first?.cells) {
+        for (let column = 0; column < first.cells.length; column++) {
+          if (first.cells[column]?.tagName !== "TH") continue;
+          head = first;
+          break;
+        }
+      }
+      const headers: string[] = [];
+      const cells = head?.cells;
+      for (let column = 0; cells && column < cells.length && headers.length < 4; column++) {
+        const cell = cells[column];
+        if (!cell || (cell.tagName !== "TH" && !html.tHead)) continue;
+        if (typeof cell.querySelector === "function" && cell.querySelector("input,textarea,select")) continue;
+        const header = ((cell as HTMLElement).innerText || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 24)
+          .replace(/[|;]/g, "/");
+        if (header) headers.push(header);
+      }
+      const id = html.id ? "#" + html.id.slice(0, 32) : "";
+      const cols = headers.length ? " cols=" + headers.join("|") : "";
+      const item = ("table" + id + " rows=" + (html.rows ? html.rows.length : 0) + cols).slice(0, 160);
+      if (parts.length >= 8) more = true;
+      else parts.push(item);
+    }
+    let hint = parts.join("; ");
+    if (more || hint.length > 400) {
+      const mark = " …truncated";
+      if (hint.length > 400 - mark.length) hint = hint.slice(0, 400 - mark.length);
+      hint = hint ? hint + mark : "truncated";
+    }
+    return hint ? { ...evidence, hint } : evidence;
+  } catch {
+    return evidence;
+  }
+}
+/** Live native form state. Serialized for the page without module dependencies. */
+export function captureFields(selector: string, limit: number) {
+  let matches: NodeListOf<Element>;
+  try {
+    matches = document.querySelectorAll(selector);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SyntaxError") return "invalid_selector";
+    throw error;
+  }
+  if (matches.length !== 1) return matches.length;
+  const root = matches[0]!;
+  const css =
+    "input:not([type=hidden],[type=file],[type=submit],[type=reset],[type=button],[type=image]),textarea,select";
+  const nodes = root.matches(css) ? [root] : root.querySelectorAll(css);
+  const fields: Record<string, unknown>[] = [];
+  let truncated = false;
+  let size = 0;
+  const clip = (value: string) => {
+    if (value.length > 240) truncated = true;
+    return value.slice(0, 240);
+  };
+  for (const node of nodes) {
+    if (fields.length === limit) {
+      truncated = true;
+      break;
+    }
+    const element = node as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    const { id, name, type } = element;
+    const field: Record<string, unknown> = { id: clip(id), name: clip(name), type };
+    if (
+      type === "password" ||
+      (getComputedStyle(element).getPropertyValue("-webkit-text-security") || "none") !== "none"
+    ) {
+      field.value_omitted = true;
+    } else if (element instanceof HTMLInputElement && ["checkbox", "radio"].includes(type)) {
+      field.checked = element.indeterminate ? "mixed" : element.checked;
+    } else if (element instanceof HTMLSelectElement) {
+      const options = [];
+      for (const option of element.selectedOptions) {
+        if (options.length === 20) {
+          truncated = true;
+          break;
+        }
+        options.push({ value: clip(option.value), label: clip(option.label) });
+      }
+      field.selected_options = options;
+    } else {
+      field.value = clip(element.value);
+    }
+    size += JSON.stringify(field).length + 1;
+    if (size > 23000) {
+      truncated = true;
+      break;
+    }
+    fields.push(field);
+  }
+  return { mode: "fields", fields, truncated };
+}
+
+/** Explicit table selectors must match one element. Text mode still uses the first match. */
 export function captureContent(selector: string | undefined, format: string) {
-  const root = selector ? document.querySelector(selector) : document.body;
+  let root: Element | null;
+  if (selector && format === "table") {
+    const matches = document.querySelectorAll(selector);
+    if (matches.length !== 1) {
+      if (!matches.length) throw new Error("Read target missing");
+      // Ids and table shape only. Cell text would leak the table the caller has not chosen.
+      const targets: string[] = [];
+      for (let index = 0; index < matches.length && targets.length < 4; index++) {
+        const el = matches[index];
+        if (!el) continue;
+        const id = el.id ? "#" + el.id.slice(0, 48) : "";
+        const table = el.localName === "table" ? el : el.querySelector?.("table");
+        const tableId = table?.id ? "#" + table.id.slice(0, 48) : "";
+        const rowCount = table ? (table as HTMLTableElement).rows?.length : undefined;
+        let label = el.localName === "table" ? "table" + tableId : (el.localName || "element") + id;
+        if (table && el.localName !== "table") label += " table" + tableId;
+        if (typeof rowCount === "number") label += " rows=" + rowCount;
+        if (!id && !tableId && el.parentElement?.id) label += " in #" + el.parentElement.id.slice(0, 48);
+        targets.push(label.slice(0, 80));
+      }
+      return { ambiguous: matches.length, targets };
+    }
+    root = matches[0] || null;
+  } else root = selector ? document.querySelector(selector) : document.body;
   if (!root) throw new Error("Read target missing");
   if (format === "table") {
     const tables = root instanceof HTMLTableElement ? [root] : [...root.querySelectorAll("table")];

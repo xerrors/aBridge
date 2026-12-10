@@ -32,6 +32,8 @@ MCP 客户端 ─ Agent Key ─ /mcp ──────────┐
 | `apps/server/src/control.ts`                     | 连接、会话和操作状态的唯一所有者      |
 | `apps/server/src/store.ts`                       | SQLite schema、事务与操作元信息       |
 | `apps/server/src/browser-execution.ts`           | 浏览器脚本独占、步骤进度与取消协调    |
+| `apps/server/src/browser-runtime.ts`             | 会话内的 QuickJS 环境、单次执行和输出 |
+| `apps/server/src/browser-sdk.ts`                 | 页面对象、数据提取、操作和事件接口    |
 | `apps/server/src/mcp.ts`                         | 工具与原生内容编码                    |
 | `apps/server/src/transport.ts`                   | 有界 WebSocket 发送与关闭             |
 | `apps/desktop/native/runtime/Main.swift`         | Desktop 唯一命令入口                  |
@@ -47,6 +49,8 @@ MCP 客户端 ─ Agent Key ─ /mcp ──────────┐
 | `apps/browser/src/client.ts`                     | 设备绑定、连接、操作日志与本机控制    |
 | `apps/browser/src/task-tabs.ts`                  | 自有任务标签、调试器与资源清理        |
 | `apps/browser/src/bridge.ts`                     | 浏览器工具编排、观察、读取与输入      |
+| `apps/browser/src/cdp.ts`                        | 当前页的协议查询、事件订阅和缓冲      |
+| `apps/browser/src/native-input.ts`               | 坐标输入、按键与文本输入              |
 | `apps/web/`                                      | Preact 管理台                         |
 | `packages/protocol/`                             | 共享 schema、能力与协议常量           |
 | `packages/shared/`                               | Node 数据目录约定                     |
@@ -91,16 +95,21 @@ Linux 构建消费 `@abridge/protocol/desktop-contract` 导出的能力、常量
 
 普通工具经过 `mcp.ts → ControlService.execute → 设备 WebSocket → 客户端 dispatch → 执行器`，设备回执由 `ControlService.receive` 校验归属，再由 `finish` 发布终态。SQLite 保存操作元信息和去重身份，返回内容留在有界内存缓存中。
 
-`browser_exec` 的外层操作由 Server 执行。`BrowserExecutions` 调用 QuickJS，每个页面步骤回到 `ControlService.execute`，重新经过授权、去重及设备派发。协调模块拥有脚本的步骤编号、在途步骤、进度和取消控制器；`ControlService` 仍是操作终态、结果缓存和持久化的唯一所有者。父操作结束时先取得包含已确认步骤回执的进度，再停止脚本和请求取消在途子操作；脚本结束前保留会话独占，迟到结果不能再次发布终态。
+`browser_exec` 在 Server 执行。`BrowserRuntime` 为首次运行脚本的会话创建 QuickJS 上下文并加载 SDK。函数和数据可复用，每轮调用重新分配操作编号、输出和取消信号。旧函数发出的新操作计入本轮。调用结束后不运行后台脚本。
 
-| 状态                              | 所有者                                          | 失效与清理                                              |
-| --------------------------------- | ----------------------------------------------- | ------------------------------------------------------- |
-| 设备绑定与持久暂停                | 设备客户端及本机存储                            | 重新连接不会解除暂停；换绑须先退役旧连接                |
-| 设备当前连接                      | Server `ControlService`、设备客户端各自维护本端 | 连接代次变化后，旧回调不能覆盖新状态                    |
-| 控制会话与操作终态                | Server `ControlService`                         | 断连、撤销、过期和停止终止相应会话；未知操作不重放      |
-| 浏览器脚本及 JSON state           | Server `BrowserExecutions` / `BrowserRuntime`   | 会话结束清除；每步仍受当前授权约束                      |
-| 任务标签、debugger、frame context | 扩展 `TaskTabs`                                 | 创建、attach 与关闭均核对资源归属；重复关闭等待同次清理 |
-| 观察引用与读取快照                | `BrowserBridge` 的任务状态                      | 观察随导航或动作失效；快照仅供读取，不授予输入权限      |
+`BrowserExecutions` 记录步骤和进度。脚本仍在运行时，进度只在已授权的状态读取时计算，不写入数据库，也不另起轮询或后台任务。每个浏览器步骤都回到 `ControlService.execute`，与直接工具共用授权、去重、设备连接和回执。SDK 通过内部 `browser_api` 访问指定页面、订阅事件和调用 CDP。插件将定位、滚动、命中检查和输入合为一次设备操作。
+
+`ControlService` 负责发布终态、缓存结果并保存操作记录。父操作结束时先收集已确认的步骤回执，再停止脚本并请求取消在途步骤。脚本退出前保留会话独占，迟到结果不能再次发布终态。
+
+| 状态                              | 所有者                                          | 失效与清理                                                         |
+| --------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |
+| 设备绑定与持久暂停                | 设备客户端及本机存储                            | 重新连接不会解除暂停；换绑须先退役旧连接                           |
+| 设备当前连接                      | Server `ControlService`、设备客户端各自维护本端 | 连接代次变化后，旧回调不能覆盖新状态                               |
+| 控制会话与操作终态                | Server `ControlService`                         | 断连、撤销、过期和停止终止相应会话；未知操作不重放                 |
+| 脚本全局变量、函数和页面句柄      | Server `BrowserRuntime`                         | 重置环境或会话结束时清除，服务重启后不恢复                         |
+| 事件队列与 Network 开关           | 扩展 `BrowserCdp`                               | 订阅可跨轮读取，重置清除脚本订阅。关闭页面或调试断开使该页订阅失效 |
+| 任务标签、debugger、frame context | 扩展 `TaskTabs`                                 | 创建、attach 与关闭均核对资源归属；重复关闭等待同次清理            |
+| 观察引用与读取快照                | `BrowserBridge` 的任务状态                      | 观察随导航或动作失效；快照仅供读取，不授予输入权限                 |
 
 `BrowserDeviceClient.start()` 启动实例，`close()` 结束实例生命周期并释放监听器、定时器和任务资源；本机“停止任务”只清理任务，不关闭设备连接或撤销绑定。worker 入口只负责装配，测试直接创建独立客户端实例。
 
@@ -196,15 +205,19 @@ macOS 窗口观察的 `keyboard_focus` 分别报告已确认的窗口和接收�
 
 导航加载超时会保留任务页并返回 `navigation_state=loading`。导航等待与后观察（含 debugger 初始化）共享 15 秒内部预算。后观察遇到导航竞态时，最多再做两次只读重试，额外预算不超过 2 秒。接下来可继续观察同一任务页，原点击或填充回执保持有效。
 
+自有任务页在后台打开。调试器每次新连接到该页时，会发送一次 `Emulation.setFocusEmulationEnabled`，`enabled` 为 `true`，并使用这次 attach 的原有时限。Chrome 官方说明：模拟时 `visibilityState` 可为 `visible`；切换前台标签时不保证触发 `visibilitychange`；不能假设等同于前台帧率。用户正在看的标签仍留在前台。同一次调试连接不重复发送。浏览器明确返回该方法不存在或不支持时，调试连接继续保留；观察超时、取消或调试会话断开仍走原来的失败清理并释放调试器。
+
 动作后的等待计入现有预算，暂停、取消或关闭会话可以打断等待。动作已经投递时，结果会保留执行状态。后观察显示页面仍在加载时，继续观察同一目标。
 
 浏览器观察的 JSON 文本预算约为 7,000 字符，图片有独立预算。正文优先，最多 4,000 字符，剩余空间留给控件和链接。`query` 对正文和控件做忽略大小写的子串匹配，接受一个非空字符串或 1–20 个非空字符串，数组中任一项命中即可。每项最多 200 字符，总长最多 2,000 字符。匹配会去重，截断信息说明本次扫描的范围。链接中的 `target` 是站点声明，实际打开的子标签见 `opened_tabs`。
 
-浏览器引用绑定到会话、文档版本和目标，最长有效 60 秒，动作或导航后刷新。工具和脚本里的 `page` 都指向当前任务页。需要访问已观察到的链接时，可以把 URL 交给 `browser_open` 或 `page.goto`。
+直接工具与脚本中的 `page` 共用主任务页。`browser.pages()` 列出本会话拥有的标签，`browser.page(id)` 取得其中一页。页面身份不随窗口焦点切换。观察引用还绑定具体文档，最长有效 60 秒，动作或导航后需要刷新。`page.goto` 只返回导航信息。可用 `page.observe({selector})` 观察一个容器，或用 `page.read` 分页读取正文和表格。
 
-`browser_exec` 在 Server 的 QuickJS 引擎运行。每个浏览器步骤独立核对授权，使用派生操作 ID，并遵循普通动作的去重和取消规则。脚本保留会话独占，回执记录 `steps_completed` 和 `failed_step`。页面动作完成后如果观察失败，回执仍为 `executed`，并附 `observation_error`。默认脚本时限为 20 秒，可设至 120 秒。MCP 默认等待 15 秒，之后可用 `operation_status` 查询或 `operation_cancel` 取消。
+`browser_exec` 的局部声明只在本轮有效。`globalThis` 可保留函数和对象。调用方可以把 `sdk.keep` 的返回值放进 `globalThis`，按原下标取回复制的行；`reset` 或会话结束时一起清除。`page.evaluate` 在网页中执行，能读取站点向当前用户的页面脚本开放的数据。`display` 把本轮截图交给 MCP 作为图片块返回。`browser_exec({session_id, reset: true})` 清空脚本环境和订阅，保留任务页。
 
-`page.evaluate` 在任务页中用网站当前用户的页面权限执行，能读取页面向 JavaScript 开放的数据。它和固定观察的字段过滤有各自的访问范围。关于观察、浏览器输入、快照分页、异常回执和清理，见浏览器客户端文档。[浏览器客户端](browser-profile-design.md)
+`page.cdp.send` 与 `page.cdp.subscribe` 共用扩展的调试连接。支持的命令和事件见 `packages/protocol/src/browser-api.ts`。扩展负责选择调试目标和管理事件开关。同一标签的首个网络订阅启用 Network，最后一个关闭后停用。读取订阅会取走未读事件并报告丢失条数。
+
+执行期间可用 `browser_state` 查询主任务页，`operation_status` 查询原操作，`operation_cancel` 请求取消。脚本默认时限 20 秒，最长 120 秒。Server 按单调时钟确定截止时间，每次派发求值时把剩余时长传给设备。显式设置单步时限时取较短值。设备的准备和执行共用收到的时长。MCP 默认等待 15 秒，等待结束不会中止脚本。脚本仍在运行时，这次等待超时和已授权的 `operation_status` 都保持 `dispatched`，并附带 `progress`。`steps_completed` 只计已确认成功的步骤；回执已到而脚本尚未继续时也计入，且只计一次。`remaining_ms` 是 `timeout_ms` 剩余的毫秒。有步骤正在执行时带 `method`，否则省略。`progress.output` 是本轮 `console.log` 的最近文本，最多 8 行、共 800 字符；被截断时带 `output_truncated: true`，没有日志则省略。进行中的快照没有 `failed_step`，也不包含代码、`state` 或其他虚拟机数据。进入终态后不再附带 `progress`，回执仍是原来的 `result`。`failed_step` 只描述已经结束且未确认成功的步骤。非浏览器工具不附带 `progress`。已知步骤错误可在代码里捕获。设备确认页面脚本已提交、显式单步时限先到期时，脚本也可以捕获该错误后检查页面。其他结果未知会停止后续派发。QuickJS 报错可带 `last_completed_step`，记录已经返回的最后一个步骤及其输入回执。已完成的动作保留执行回执，后续观察失败另记 `observation_error`。示例与限制见[浏览器客户端](browser-profile-design.md)。
 
 ## Shell、文件与结果
 
