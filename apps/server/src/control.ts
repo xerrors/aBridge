@@ -6,6 +6,7 @@ import {
   PROTOCOL_VERSION,
   OPERATION_START_SECONDS,
   SESSION_IDLE_SECONDS,
+  BROWSER_ACTIVITY_UPDATE,
   deviceCapabilities,
   deviceInteractionStateSchema,
   deviceMetadataSchema,
@@ -306,12 +307,14 @@ export class ControlService {
         409,
         { input_occupied: true },
       );
-    return this.store.createSession(
+    const session = this.store.createSession(
       current,
       deviceId,
       capabilities,
       sessionDeadline(current, this.now() + SESSION_IDLE_SECONDS),
     );
+    void this.publishBrowserActivity(this.deviceConnections.get(deviceId));
+    return session;
   }
   private sessionOpenAccess(agentConnection: AgentConnection, deviceId: string, capabilities: Capability[]) {
     const current = this.currentAgentConnection(agentConnection),
@@ -415,6 +418,32 @@ export class ControlService {
     )
       return;
     this.store.renewSession(sessionId, sessionDeadline(agentConnection, this.now() + SESSION_IDLE_SECONDS));
+    void this.publishBrowserActivity(connection);
+  }
+  /** Report device occupancy without sharing session or agent identities. */
+  private browserActivity(ticket: DeviceConnection, skipUnchanged = false) {
+    const state = ticket.browserActivity;
+    if (!state) return;
+    const now = this.now();
+    const deadline =
+      !ticket.paused && ticket.capabilities.browser && !this.stopping.has(ticket.deviceId)
+        ? this.store
+            .sessions(ticket.deviceId)
+            .reduce((latest, session) => Math.max(latest, session.lease_until), 0)
+        : 0;
+    if (skipUnchanged && state.lastDeadline === deadline) return;
+    state.lastDeadline = deadline;
+    return { browser_activity_seconds: Math.min(SESSION_IDLE_SECONDS, Math.max(0, deadline - now)) };
+  }
+  private publishBrowserActivity(ticket: DeviceConnection | undefined): Promise<boolean> | undefined {
+    if (!ticket) return;
+    const activity = this.browserActivity(ticket, true);
+    if (activity)
+      return this.safeSend(ticket, {
+        type: BROWSER_ACTIVITY_UPDATE,
+        connection_epoch: ticket.epoch,
+        ...activity,
+      });
   }
   private operationResponse(
     agentConnection: AgentConnection,
@@ -513,6 +542,7 @@ export class ControlService {
         type: "session_close",
         session_id: session.id,
         connection_epoch: connection.epoch,
+        ...this.browserActivity(connection),
         reason,
       });
   }
@@ -837,7 +867,12 @@ export class ControlService {
       const connection = this.deviceConnections.get(deviceId);
       await this.cancelMatching(deviceId, reason);
       if (connection)
-        await this.safeSend(connection, { type: "stop", connection_epoch: connection.epoch, reason });
+        await this.safeSend(connection, {
+          type: "stop",
+          connection_epoch: connection.epoch,
+          ...this.browserActivity(connection),
+          reason,
+        });
     } finally {
       const count = (this.stopping.get(deviceId) ?? 1) - 1;
       if (count) this.stopping.set(deviceId, count);
@@ -917,7 +952,10 @@ export class ControlService {
           session.capabilities.some((cap) => !capabilities.includes(cap))
         )
           await this.endAgentConnectionSession(session, "Connection permissions changed");
-        else this.store.renewSession(session.id, sessionDeadline(updated, session.lease_until));
+        else {
+          this.store.renewSession(session.id, sessionDeadline(updated, session.lease_until));
+          await this.publishBrowserActivity(this.deviceConnections.get(session.device_id));
+        }
       }),
     );
     return updated;
@@ -1094,6 +1132,10 @@ export class ControlService {
       interactionState,
       paused: hello.paused === true,
       heartbeatAt: this.mono(),
+      ...(device.kind === "browser" &&
+        hello.browser_activity === true && {
+          browserActivity: { lastDeadline: 0 },
+        }),
       sequence: 0,
       transport,
     };
@@ -1199,6 +1241,7 @@ export class ControlService {
         device_name: device.name,
         connection_epoch: ticket.epoch,
         lease_seconds: 30,
+        ...this.browserActivity(ticket),
         server_time: this.now(),
       });
       return;
@@ -1342,6 +1385,7 @@ export class ControlService {
           await this.endSession(session, "Idle session expired", "expired");
       }),
     );
+    await this.publishBrowserActivity(ticket);
   }
   async shutdown(): Promise<void> {
     this.shuttingDown = true;

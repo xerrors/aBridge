@@ -93,9 +93,13 @@ test(
     const hello = worker.outgoing.find((frame) => frame.type === "hello");
     assert.ok(deviceHelloSchema.safeParse(hello).success);
     assert.equal(hello?.protocol, PROTOCOL_VERSION);
+    assert.equal((await worker.options({ type: "status" })).active, false);
+    const active = async () => (await worker!.options({ type: "status" })).active;
     const a = (
       await tool<{ id: string }>("session_open", { device_id: device.id, capabilities: ["browser"] })
     ).value;
+    await until(() => worker!.incoming.some((frame) => frame.type === "browser_activity"), "session lease");
+    assert.equal(await active(), true, "an open session occupies the browser before any dispatch");
     const b = (
       await tool<{ id: string }>("session_open", { device_id: device.id, capabilities: ["browser"] })
     ).value;
@@ -237,6 +241,7 @@ test(
 
     await tool("session_close", { session_id: a.id });
     await until(() => !worker!.tabs.has(aTab), "session A owned tab removal");
+    assert.equal(await active(), true, "closing one session leaves the other session occupied");
     assert.ok(worker.tabs.has(1));
     assert.ok(worker.tabs.has(bTab), "Closing A must preserve session B's task tab");
     assert.deepEqual(worker.session.owned_task_tabs, [bTab]);
@@ -248,6 +253,7 @@ test(
     assert.ok(remaining.value.result.observation_id);
     await tool("session_close", { session_id: b.id });
     await until(() => worker!.tabs.size === 1, "session B owned tab removal");
+    assert.equal(await active(), false, "closing the last session frees the browser");
     assert.deepEqual(worker.session.owned_task_tabs, []);
     assert.equal(worker.tabs.get(1)?.text, "personal fixture");
     assert.equal(worker.tabs.get(1)?.clicks, 0);

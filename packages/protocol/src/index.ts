@@ -757,7 +757,10 @@ export const deviceHelloSchema = z
 export const browserHelloSchema = deviceHelloSchema.extend({
   device_key: z.string().min(1),
   instance_id: z.string().min(1),
+  browser_activity: z.literal(true).optional(),
 });
+export const BROWSER_ACTIVITY_UPDATE = "browser_activity";
+export const browserActivitySecondsSchema = z.number().min(0).max(SESSION_IDLE_SECONDS);
 export const deviceWelcomeSchema = z
   .object({
     type: z.literal("welcome"),

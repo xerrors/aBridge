@@ -251,7 +251,7 @@ python3 -m venv .venv
 .venv/bin/python -I ./abridge-client-browser run
 ```
 
-手动运行 `bind` 时同样会提醒远端 HTTP 的风险。无人值守的 `bind --stdin` 可经私有输入管道读取 Key，并用 `--allow-http` 确认所填远端地址。回环 HTTP 可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态。手动安装可以将前台 `run` 交给现有进程管理器。重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
+手动运行 `bind` 时同样会提醒远端 HTTP 的风险。无人值守的 `bind --stdin` 可经私有输入管道读取 Key，并用 `--allow-http` 确认所填远端地址。回环 HTTP 可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态。JSON 的 `active` 为 `true` 时，当前已连接设备至少有一个尚未过期的控制会话。即使尚未派发操作，打开会话也会占用设备。状态读取不续租，连接中断或最后一个会话关闭、到期后，占用失效。手动安装可以将前台 `run` 交给现有进程管理器。重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
 
 ### 可选平台托管浏览器
 

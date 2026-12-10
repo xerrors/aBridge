@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import { WebSocket } from "ws";
 import {
   browserWaitSchema,
@@ -16,9 +16,10 @@ import type { DeviceConnection, JsonObject, OperationResponse } from "../src/typ
 import { Store } from "../src/store.js";
 import { ControlService } from "../src/control.js";
 
-test("browser code shares session state, forwards steps, deduplicates and yields cancellation", async () => {
+test("browser code shares session state, forwards steps, deduplicates and yields cancellation", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "abridge-browser-code-"));
   const server = await createServer({ dbPath: join(directory, "server.db"), port: 0 });
+  t.mock.method(server.control, "start", () => {});
   let socket: WebSocket | undefined;
   try {
     const url = await server.start();
@@ -69,11 +70,19 @@ test("browser code shares session state, forwards steps, deduplicates and yields
         version: "0.4.4",
         paused: false,
         instance_id: "code-browser",
+        browser_activity: true,
         device_key: device.key,
         capabilities: { browser: true, screen: false, input: false, shell: false, files: false },
       }),
     );
     await welcome;
+    async function nextFrame(type: string): Promise<JsonObject> {
+      for await (const [raw] of on(socket!, "message", { signal: AbortSignal.timeout(3000) })) {
+        const frame = JSON.parse(raw.toString()) as JsonObject;
+        if (frame.type === type) return frame;
+      }
+      throw new Error(`No ${type} frame`);
+    }
     const session = await server.control.openSession(agentConnection.agentConnection, device.device.id, [
       "browser",
     ]);
@@ -130,7 +139,7 @@ test("browser code shares session state, forwards steps, deduplicates and yields
       assert.ok((step.error as JsonObject).code);
       assert.equal(messages.filter((frame) => frame.type === "dispatch").length, before + completed);
     }
-    const nextStep = once(socket, "message");
+    const nextStep = nextFrame("dispatch");
     const waiting = await server.control.execute(
       agentConnection.agentConnection,
       session.id,
@@ -214,6 +223,15 @@ test("browser code shares session state, forwards steps, deduplicates and yields
       0.03,
     );
     assert.notEqual(stillRunning.status, "executed", "Device receipts cannot finish a server-owned runtime");
+    // The pending server-owned parent renews occupancy without waiting for the next heartbeat.
+    server.store.renewSession(session.id, Date.now() / 1000 + 10);
+    const heartbeat = nextFrame("heartbeat_ack");
+    socket.send(JSON.stringify({ type: "heartbeat", connection_epoch: epoch }));
+    assert.ok(Number((await heartbeat).browser_activity_seconds) <= 10);
+    const activity = nextFrame("browser_activity");
+    await server.control.tick();
+    const renewed = await activity;
+    assert.ok(Number(renewed.browser_activity_seconds) > 290, JSON.stringify(renewed));
     await server.control.cancelOperation(agentConnection.agentConnection, held.operation_id);
     const cancelled = await server.control.execute(
       agentConnection.agentConnection,

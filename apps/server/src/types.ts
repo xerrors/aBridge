@@ -87,6 +87,7 @@ export interface DeviceConnection {
   paused: boolean;
   interactionState?: DeviceInteractionState;
   heartbeatAt: number;
+  browserActivity?: { lastDeadline: number };
   sequence: number;
   transport: DeviceTransport;
 }
