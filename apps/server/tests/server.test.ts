@@ -252,7 +252,7 @@ test("device names are editable by their account or device key while capabilitie
   }
 });
 
-test("real MCP + WebSocket: all 22 tools, direct shell result, idempotency, yielding, files and image blocks", async () => {
+test("real MCP + WebSocket: all 23 tools, direct shell result, idempotency, yielding, files and image blocks", async () => {
   const f = await fixture();
   try {
     const user = await f.store.createUser("owner", "test-password-long"),
@@ -306,8 +306,9 @@ test("real MCP + WebSocket: all 22 tools, direct shell result, idempotency, yiel
     const listed = (await list.json()) as {
       result: { tools: { name: string; inputSchema: unknown }[] };
     };
-    assert.equal(listed.result.tools.length, 22);
+    assert.equal(listed.result.tools.length, 23);
     const toolNames = listed.result.tools.map((tool) => tool.name);
+    assert.ok(toolNames.includes("session_update"));
     assert.ok(toolNames.includes("operation_status"));
     assert.ok(toolNames.includes("operation_cancel"));
     assert.ok(!toolNames.includes("command_status"));
@@ -944,6 +945,116 @@ test("MCP device discovery and input contention hide existing session and operat
     assert.equal((await rpc(f.url, other.key, "device_get", target)).value.input_occupied, false);
     const fresh = await rpc(f.url, other.key, "session_open", args);
     assert.equal(fresh.value.status, "active");
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("session_update only appends capabilities to a session owned by the calling connection", async () => {
+  const f = await fixture();
+  try {
+    const user = await f.store.createUser("session-update-fixture", "synthetic-fixture-password");
+    const device = f.store.createDevice(user.id, "Fixture desktop", ["input", "screen", "shell"]);
+    const own = f.store.createAgentConnection(user.id, "First", {
+      mode: "all",
+      capabilities: ["input", "screen", "shell"],
+      overrides: [],
+    });
+    const other = f.store.createAgentConnection(user.id, "Second", {
+      mode: "all",
+      capabilities: ["input", "screen"],
+      overrides: [],
+    });
+    await f.control.attachConnection(
+      device.key,
+      "computer",
+      { capabilities: { input: true, screen: true, shell: true } },
+      { async send() {}, async close() {} },
+    );
+    const target = { device_id: device.device.id };
+
+    const opened = await rpc(f.url, own.key, "session_open", {
+      ...target,
+      capabilities: ["screen", "input"],
+    });
+    assert.equal(opened.isError, undefined);
+    assert.equal(opened.value.available_tools.includes("command_execute"), false);
+
+    const updated = await rpc(f.url, own.key, "session_update", {
+      session_id: opened.value.id,
+      capabilities: ["shell"],
+    });
+    assert.equal(updated.isError, undefined);
+    assert.equal(updated.value.id, opened.value.id);
+    assert.deepEqual(updated.value.capabilities, ["screen", "input", "shell"]);
+    assert.equal(typeof updated.value.server_time, "number");
+    assert.equal(updated.value.device.id, device.device.id);
+    assert.equal(updated.value.available_tools.includes("command_execute"), true);
+    assert.deepEqual(f.store.session(opened.value.id)!.capabilities, ["screen", "input", "shell"]);
+
+    const foreign = await rpc(f.url, other.key, "session_update", {
+      session_id: opened.value.id,
+      capabilities: ["shell"],
+    });
+    assert.equal(foreign.value.error.code, "not_found");
+
+    // Names already present only renew the lease; this session never blocks its own input.
+    f.store.renewSession(opened.value.id, Date.now() / 1000 + 10);
+    const repeated = await rpc(f.url, own.key, "session_update", {
+      session_id: opened.value.id,
+      capabilities: ["shell", "input"],
+    });
+    assert.equal(repeated.isError, undefined);
+    assert.deepEqual(repeated.value.capabilities, ["screen", "input", "shell"]);
+    assert.ok(repeated.value.lease_until > Date.now() / 1000 + 200);
+
+    const second = await rpc(f.url, other.key, "session_open", { ...target, capabilities: ["screen"] });
+    const busy = await rpc(f.url, other.key, "session_update", {
+      session_id: second.value.id,
+      capabilities: ["input"],
+    });
+    assert.equal(busy.value.error.code, "desktop_busy");
+    assert.equal(busy.value.error.input_occupied, true);
+    assert.deepEqual(f.store.session(second.value.id)!.capabilities, ["screen"]);
+
+    const third = await rpc(f.url, own.key, "session_open", { ...target, capabilities: ["screen"] });
+    const unrelated = await rpc(f.url, own.key, "session_update", {
+      session_id: third.value.id,
+      capabilities: ["shell"],
+    });
+    assert.equal(unrelated.isError, undefined);
+    assert.deepEqual(unrelated.value.capabilities, ["screen", "shell"]);
+
+    const forbidden = await rpc(f.url, other.key, "session_update", {
+      session_id: second.value.id,
+      capabilities: ["shell"],
+    });
+    assert.equal(forbidden.value.error.code, "forbidden");
+    assert.deepEqual(f.store.session(second.value.id)!.capabilities, ["screen"]);
+
+    const missing = await fetch(f.url + "/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + own.key,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "session_open", arguments: { ...target } },
+      }),
+    });
+    const missingResult = (
+      (await missing.json()) as { result: { isError?: boolean; content: { text?: string }[] } }
+    ).result;
+    assert.equal(missingResult.isError, true);
+    assert.match(missingResult.content[0]!.text!, /capabilities/);
+    assert.ok(
+      f.store.auditEvents(user.id).some((event) => event.action === "session_update"),
+      "session_update is audited",
+    );
   } finally {
     await f.dispose();
   }

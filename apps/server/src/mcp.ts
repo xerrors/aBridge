@@ -25,7 +25,7 @@ import {
 } from "@abridge/protocol";
 import { ControlService } from "./control.js";
 import { commandOutputPage } from "./command-output.js";
-import { BridgeError, object, type AgentConnection, type JsonObject } from "./types.js";
+import { BridgeError, object, type AgentConnection, type ControlSession, type JsonObject } from "./types.js";
 
 const id = z.string().min(1).max(100);
 const base = {
@@ -175,6 +175,21 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
       signal,
     );
   };
+  /** session_open and session_update report the same session, device and tool scope. */
+  const sessionResponse = (session: ControlSession) => {
+    const device = control.deviceView(
+      control.authorizedDevice(agentConnection, session.device_id),
+      agentConnection,
+    );
+    return {
+      ...session,
+      server_time: control.sessionInfo(session).server_time,
+      device,
+      available_tools: device.available_tools?.filter((tool) =>
+        [...requiredCapabilities(tool as DeviceTool, {})].every((cap) => session.capabilities.includes(cap)),
+      ),
+    };
+  };
   register(
     "devices_list",
     "List granted devices, available capabilities, available_tools and desktop input occupancy. Select only tools available on the chosen device. Discovery does not renew sessions.",
@@ -194,23 +209,14 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
     "session_open",
     "Open a capability-scoped session on an explicit device. A browser may reconnect within 15 seconds. Use available_tools for this session and obtain a new observation after opening it. Idle lease is 300 seconds, renewed by authorized operations and result queries. Read current session metadata in responses, not the initial deadline. On desktop_busy, wait for input to be released or close your existing session if you have its ID. Close your session when finished.",
     z.object({ device_id: id, capabilities: z.array(capabilitySchema).min(1).max(5) }).strict(),
-    async (a, signal) => {
-      const session = await control.openSession(agentConnection, a.device_id, a.capabilities, signal);
-      const device = control.deviceView(
-        control.authorizedDevice(agentConnection, session.device_id),
-        agentConnection,
-      );
-      return {
-        ...session,
-        server_time: control.sessionInfo(session).server_time,
-        device,
-        available_tools: device.available_tools?.filter((tool) =>
-          [...requiredCapabilities(tool as DeviceTool, {})].every((cap) =>
-            session.capabilities.includes(cap),
-          ),
-        ),
-      };
-    },
+    async (a, signal) =>
+      sessionResponse(await control.openSession(agentConnection, a.device_id, a.capabilities, signal)),
+  );
+  register(
+    "session_update",
+    "Add capabilities to your current session; it never replaces the ones already granted and never removes one. The session ID stays the same, names already present only renew the idle lease, and available_tools reflects the resulting capabilities. Shrinking still requires session_close and a new session_open. Adding input while another session holds desktop input returns desktop_busy with input_occupied.",
+    z.object({ session_id: id, capabilities: z.array(capabilitySchema).min(1).max(5) }).strict(),
+    (a) => sessionResponse(control.updateSession(agentConnection, a.session_id, a.capabilities)),
   );
   register(
     "session_close",

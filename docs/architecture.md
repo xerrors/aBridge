@@ -141,6 +141,8 @@ Windows 壳消息和平台动作契约维护在 `packages/protocol/src/windows-s
 
 `session_open` 保留顶层会话字段和 `server_time`，并在 `device` 中附带与 `devices_list` 一致的设备摘要，包含名称、类型、平台、连接状态和可用的系统与浏览器版本信息。管理台及已授权 Agent 的 `device_get` 可读取完整详情，包括主机名、型号、运行用户和归属账户。
 
+`session_update` 只向已有会话追加能力，不替换也不移除已存能力：保留原顺序，只追加尚未存在的名称且不重复存储，缩减仍需 `session_close` 后重新 `session_open`。只有持有该会话的 Agent 连接可以更新，其他连接得到与 `session_close` 相同的 `not_found`。请求重新核对会话授权、设备授权、本机开关、暂停与就绪状态，被拒绝时不写入任何内容。会话 ID 保持不变，成功时按现有期限助手续租，并返回与 `session_open` 相同的结构；追加 `input` 而设备上另有持有 `input` 的有效会话时返回 `desktop_busy` 和 `input_occupied: true`，已存能力不变。已派发的操作保留派发时的 `session_capabilities`，只有之后的派发使用新集合。
+
 Android 的 hello 和心跳可上报 `interaction_state`（`ready`、`screen_off`、`locked`）。在线时设备摘要包含该状态。熄屏或锁屏暂停屏幕和输入能力并终止受影响的会话，文件能力继续按独立授权判断。亮屏且退出锁屏界面后，任务打开新会话并重新观察。
 
 浏览器设备的列表状态反映最近的心跳。打开新会话前，Server 用 WebSocket Ping/Pong 确认设备仍能应答。休眠或网络中断后，新会话可以短暂等待同一设备重连，包括原连接已被清理的情况。等待期间持续复核凭据、授权、本机暂停和调用方取消。Server 会持久记录浏览器已上报的暂停和能力关闭，重启后仍阻止新会话和候选换绑，直到有效设备连接上报恢复。已有会话绑定原连接代次。派发新操作前也会确认该连接，已经发出但未取得结果的操作保留 `outcome_unknown`，不会自动重放。
