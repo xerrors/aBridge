@@ -5,7 +5,6 @@ import {
   connectionPolicySchema,
   deviceKindSchema,
   deviceMetadataSchema,
-  sessionInfoSchema,
   connectionLossSchema,
   deviceInteractionStateSchema,
   operationStateSchema,
@@ -39,7 +38,7 @@ export const managedBrowserRedeemSchema = z.strictObject({
   bootstrap_token: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
 
-export const deviceViewSchema = deviceMetadataSchema.extend({
+const deviceSummarySchema = deviceMetadataSchema.extend({
   id: z.string(),
   name: z.string(),
   owner_name: z.string().optional(),
@@ -50,13 +49,20 @@ export const deviceViewSchema = deviceMetadataSchema.extend({
   interaction_state: deviceInteractionStateSchema.optional(),
   available: z.record(z.string(), z.boolean()),
   available_tools: z.array(z.string()).optional(),
-  active_operations: z.array(z.string()),
   last_seen: z.number().nullable(),
   created_at: z.number(),
-  sessions: z.array(sessionInfoSchema).optional(),
   last_disconnect: connectionLossSchema.optional(),
 });
+
+export const deviceViewSchema = deviceSummarySchema.extend({
+  active_operations: z.array(z.string()),
+});
 export type DeviceView = z.infer<typeof deviceViewSchema>;
+
+export const mcpDeviceViewSchema = deviceSummarySchema.extend({
+  input_occupied: z.boolean(),
+});
+export type McpDeviceView = z.infer<typeof mcpDeviceViewSchema>;
 
 export const agentConnectionViewSchema = z.object({
   id: z.string(),

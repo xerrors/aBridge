@@ -525,18 +525,13 @@ test("session_open returns the same device summary as devices_list across platfo
         assert.equal(opened.value.device.platform, platform);
         const detail = await rpc(f.url, agentConnection.key, "device_get", { device_id: device.id });
         const listed = await rpc(f.url, agentConnection.key, "devices_list");
-        const stableDevice = (value: JsonObject): JsonObject => ({
-          ...value,
-          sessions: (value.sessions as JsonObject[]).map(({ server_time, ...session }) => {
-            assert.equal(typeof server_time, "number");
-            assert.equal(session.id, opened.value.id);
-            return session;
-          }),
-        });
-        const { owner_name, ...deviceDetail } = stableDevice(detail.value);
+        const { owner_name, ...deviceDetail } = detail.value;
         assert.equal(owner_name, user.username);
-        assert.deepEqual(stableDevice(opened.value.device), deviceDetail);
-        assert.deepEqual(listed.value.devices.map(stableDevice), [stableDevice(opened.value.device)]);
+        assert.equal(opened.value.device.input_occupied, false);
+        assert.equal("sessions" in opened.value.device, false);
+        assert.equal("active_operations" in opened.value.device, false);
+        assert.deepEqual(opened.value.device, deviceDetail);
+        assert.deepEqual(listed.value.devices, [opened.value.device]);
         await rpc(f.url, agentConnection.key, "session_close", { session_id: opened.value.id });
         const closed = once(socket, "close");
         socket.close();
@@ -873,7 +868,7 @@ for (const tool of ["session_open", "browser_read", "browser_exec"] as const) {
   });
 }
 
-test("MCP input occupancy exposes only this connection's recoverable sessions", async () => {
+test("MCP device discovery and input contention hide existing session and operation IDs", async () => {
   const f = await fixture();
   try {
     const user = await f.store.createUser("recovery-fixture", "synthetic-fixture-password");
@@ -885,26 +880,68 @@ test("MCP input occupancy exposes only this connection's recoverable sessions", 
     };
     const own = f.store.createAgentConnection(user.id, "First", policy);
     const other = f.store.createAgentConnection(user.id, "Second", policy);
-    await f.control.attachConnection(
+    const ticket = await f.control.attachConnection(
       device.key,
       "computer",
       { capabilities: { input: true, screen: true } },
       { async send() {}, async close() {} },
     );
-    const args = { device_id: device.device.id, capabilities: ["input", "screen"] };
+    const target = { device_id: device.device.id };
+    const screenOnly = await rpc(f.url, own.key, "session_open", { ...target, capabilities: ["screen"] });
+    assert.equal(screenOnly.value.device.input_occupied, false);
+
+    const pending = await f.control.execute(
+      own.agentConnection,
+      screenOnly.value.id,
+      "computer_apps",
+      {},
+      undefined,
+      false,
+    );
+    assert.equal(pending.status, "dispatched");
+    assert.deepEqual(f.control.deviceView(device.device).active_operations, [pending.operation_id]);
+
+    const args = { ...target, capabilities: ["input", "screen"] };
     const opened = await rpc(f.url, own.key, "session_open", args);
     assert.match(opened.value.id, /^ses_[A-Za-z0-9_-]{8}$/);
     assert.equal(typeof opened.value.server_time, "number");
-    const busy = await rpc(f.url, own.key, "session_open", args);
-    assert.equal(busy.value.error.code, "desktop_busy");
-    assert.equal(busy.value.error.sessions[0].id, opened.value.id);
-    const hidden = await rpc(f.url, other.key, "session_open", args);
-    assert.equal(hidden.value.error.code, "desktop_busy");
-    assert.deepEqual(hidden.value.error.sessions, []);
-    const detail = await rpc(f.url, own.key, "device_get", { device_id: device.device.id });
-    assert.equal(detail.value.sessions[0].id, opened.value.id);
-    assert.equal(detail.value.sessions[0].lease_until, opened.value.lease_until);
-    await rpc(f.url, own.key, "session_close", { session_id: detail.value.sessions[0].id });
+
+    for (const view of [
+      opened.value.device,
+      (await rpc(f.url, own.key, "device_get", target)).value,
+      (await rpc(f.url, other.key, "device_get", target)).value,
+      (await rpc(f.url, own.key, "devices_list")).value.devices[0],
+    ]) {
+      assert.equal(view.input_occupied, true);
+      assert.equal("sessions" in view, false);
+      assert.equal("active_operations" in view, false);
+      assert.ok(!JSON.stringify(view).includes(screenOnly.value.id));
+      assert.ok(!JSON.stringify(view).includes(opened.value.id));
+      assert.ok(!JSON.stringify(view).includes(pending.operation_id));
+    }
+    for (const key of [own.key, other.key]) {
+      const busy = await rpc(f.url, key, "session_open", args);
+      assert.equal(busy.value.error.code, "desktop_busy");
+      assert.equal(busy.value.error.input_occupied, true);
+      assert.equal("sessions" in busy.value.error, false);
+    }
+
+    await f.control.receive(ticket, {
+      type: "result",
+      operation_id: pending.operation_id,
+      connection_epoch: ticket.epoch,
+      status: "executed",
+      result: { apps: [] },
+    });
+    const known = await rpc(f.url, own.key, "operation_status", {
+      operation_id: pending.operation_id,
+      wait_seconds: 0,
+    });
+    assert.equal(known.value.session.id, screenOnly.value.id);
+    const foreignClose = await rpc(f.url, other.key, "session_close", { session_id: opened.value.id });
+    assert.equal(foreignClose.value.error.code, "not_found");
+    await rpc(f.url, own.key, "session_close", { session_id: opened.value.id });
+    assert.equal((await rpc(f.url, other.key, "device_get", target)).value.input_occupied, false);
     const fresh = await rpc(f.url, other.key, "session_open", args);
     assert.equal(fresh.value.status, "active");
   } finally {

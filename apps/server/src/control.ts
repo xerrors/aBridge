@@ -19,6 +19,7 @@ import {
   deviceErrorSchema,
   type OperationError,
   type DeviceView,
+  type McpDeviceView,
   type ConnectionPreview,
   type SessionInfo,
   type ConnectionLoss,
@@ -165,18 +166,20 @@ export class ControlService {
       throw new BridgeError("not_found", "Device does not exist or is not granted", 404);
     return device;
   }
-  devices(agentConnection: AgentConnection): DeviceView[] {
+  devices(agentConnection: AgentConnection): McpDeviceView[] {
     const current = this.currentAgentConnection(agentConnection);
     return this.store
       .devices(current.owner_id)
       .filter((device) => deviceAccess(current, device).access === "allowed")
       .map((device) => this.deviceView(device, current));
   }
+  deviceView(device: Device): DeviceView;
+  deviceView(device: Device, agentConnection: AgentConnection, includeDetails?: boolean): McpDeviceView;
   deviceView(
     device: Device,
     agentConnection?: AgentConnection,
     includeDetails = !agentConnection,
-  ): DeviceView {
+  ): DeviceView | McpDeviceView {
     const connection = this.deviceConnections.get(device.id),
       now = this.mono();
     const current = agentConnection ? this.currentAgentConnection(agentConnection) : undefined;
@@ -190,7 +193,7 @@ export class ControlService {
     const available = Object.fromEntries(
       capabilities.map((cap) => [cap, !!(online && connection?.capabilities[cap] && !connection.paused)]),
     );
-    return {
+    const summary: Omit<DeviceView, "active_operations"> = {
       id: device.id,
       name: device.name,
       kind: device.kind,
@@ -210,15 +213,14 @@ export class ControlService {
       ...(includeDetails ? { owner_name: this.store.user(device.owner_id)?.username } : {}),
       last_seen: device.last_seen,
       created_at: device.created_at,
-      ...(current ? { sessions: this.activeSessions(current, device.id) } : {}),
       ...(this.lastDisconnect.has(device.id) ? { last_disconnect: this.lastDisconnect.get(device.id) } : {}),
+    };
+    if (current) return { ...summary, input_occupied: this.inputOccupied(device.id) };
+    return {
+      ...summary,
       active_operations: [...this.pending.values()]
-        .filter(
-          (p) =>
-            p.operation.device_id === device.id &&
-            (!agentConnection || p.operation.agent_connection_id === agentConnection.id),
-        )
-        .map((p) => p.operation.id),
+        .filter(({ operation }) => operation.device_id === device.id)
+        .map(({ operation }) => operation.id),
     };
   }
   isLocalCapabilityBlocked(deviceId: string, capability: Capability): boolean {
@@ -297,19 +299,12 @@ export class ControlService {
       this.readyConnection(deviceId, capabilities);
     }
     signal?.throwIfAborted();
-    const occupied = this.store
-      .sessions(deviceId)
-      .filter((session) => session.lease_until > this.now() && session.capabilities.includes("input"));
-    if (capabilities.includes("input") && occupied.length)
+    if (capabilities.includes("input") && this.inputOccupied(deviceId))
       throw new BridgeError(
         "desktop_busy",
-        "Desktop input is occupied; reuse your active session or close it before opening another",
+        "Desktop input is occupied; close the existing session if you have its ID, or wait for input to be released",
         409,
-        {
-          sessions: occupied
-            .filter((session) => session.agent_connection_id === current.id)
-            .map((session) => this.sessionInfo(session)),
-        },
+        { input_occupied: true },
       );
     return this.store.createSession(
       current,
@@ -390,13 +385,11 @@ export class ControlService {
       server_time: this.now(),
     };
   }
-  private activeSessions(agentConnection: AgentConnection, deviceId: string): SessionInfo[] {
+  private inputOccupied(deviceId: string): boolean {
+    const now = this.now();
     return this.store
       .sessions(deviceId)
-      .filter(
-        (session) => session.agent_connection_id === agentConnection.id && session.lease_until > this.now(),
-      )
-      .map((session) => this.sessionInfo(session));
+      .some((session) => session.lease_until > now && session.capabilities.includes("input"));
   }
   /** Only authorized activity renews a live session; retained results never revive ended sessions. */
   private renewSession(agentConnection: AgentConnection, sessionId: string): void {

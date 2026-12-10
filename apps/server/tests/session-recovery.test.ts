@@ -8,7 +8,7 @@ import { sessionInfoSchema, type Capability } from "@abridge/protocol";
 import { ControlService } from "../src/control.js";
 import { Store } from "../src/store.js";
 import { commandOutputPage, characterLength } from "../src/command-output.js";
-import { BridgeError, type DeviceTransport, type JsonObject } from "../src/types.js";
+import type { DeviceTransport, JsonObject } from "../src/types.js";
 
 async function fixture(platform?: string) {
   const directory = await mkdtemp(join(tmpdir(), "abridge-session-recovery-"));
@@ -289,39 +289,26 @@ test("a result deadline fails desktop reads in place and keeps unconfirmed write
   }
 });
 
-test("discovery and input occupancy expose only this Agent connection's sessions without renewing or taking over", async () => {
+test("input occupancy lasts until the lease expires and discovery does not renew it", async () => {
   const f = await fixture();
   try {
     const session = await f.control.openSession(f.agentConnection, f.device.id, ["screen", "input"]);
-    assert.match(session.id, /^ses_[A-Za-z0-9_-]{8}$/);
     f.advance(60);
-    const own = f.control.devices(f.agentConnection)[0];
-    assert.deepEqual(
-      (own.sessions as unknown[]).map((value) => sessionInfoSchema.parse(value).id),
-      [session.id],
-    );
-    assert.deepEqual(f.control.devices(f.otherAgentConnection)[0].sessions, []);
+    for (const agent of [f.agentConnection, f.otherAgentConnection]) {
+      const [device] = f.control.devices(agent);
+      assert.equal(device?.input_occupied, true);
+      await assert.rejects(() => f.control.openSession(agent, f.device.id, ["input"]), {
+        code: "desktop_busy",
+        details: { input_occupied: true },
+      });
+    }
     assert.equal(f.store.session(session.id)?.lease_until, session.lease_until);
-    await assert.rejects(
-      () => f.control.openSession(f.agentConnection, f.device.id, ["input"]),
-      (error) => {
-        assert.ok(error instanceof BridgeError);
-        assert.equal(error.code, "desktop_busy");
-        assert.equal(error.details.sessions?.[0].id, session.id);
-        return true;
-      },
+    f.advance(240);
+    assert.equal(f.control.devices(f.agentConnection)[0]?.input_occupied, false);
+    assert.equal(
+      (await f.control.openSession(f.otherAgentConnection, f.device.id, ["input"])).status,
+      "active",
     );
-    await assert.rejects(
-      () => f.control.openSession(f.otherAgentConnection, f.device.id, ["input"]),
-      (error) => {
-        assert.ok(error instanceof BridgeError);
-        assert.deepEqual(error.details.sessions, []);
-        return true;
-      },
-    );
-    assert.equal(f.store.session(session.id)?.status, "active");
-    await f.control.closeSession(f.agentConnection, session.id);
-    assert.equal((await f.control.openSession(f.agentConnection, f.device.id, ["input"])).status, "active");
   } finally {
     await f.close();
   }
