@@ -558,18 +558,19 @@ function Act($a) {
  $script:inputStamp=[ABWin]::HumanInput
  $script:inputForeground=$fg
  $script:mutating=$true
+ $textDelivery=$null
  $pressed=New-Object System.Collections.Generic.List[int]
  try {
   foreach($m in $mods){[ABWin]::K($m,$false);$pressed.Add($m);Check-Cancel}
   if($el) {
-   if($a.action -eq 'type'){$el.SetValue($a.text)}
+   if($a.action -eq 'type'){$el.SetValue($a.text);$textDelivery='element_value'}
    elseif($a.action -eq 'click' -and -not $mods.Count -and $a.button -ne 'right' -and $a.button -ne 'middle') {
     $el.Click()
    } else {throw 'unsupported_element_action'}
   } else {
    if($p){[ABWin]::Move($p[0],$p[1]);Check-Cancel;Guard-Point $a $p}
    switch($a.action){
-    'type' {foreach($ch in $a.text.ToCharArray()){Check-Cancel;[ABWin]::Text([string]$ch)}}
+    'type' {foreach($ch in $a.text.ToCharArray()){Check-Cancel;[ABWin]::Text([string]$ch)};$textDelivery='unicode_input'}
     'key' {[ABWin]::K($keyCode,$false);try{}finally{[ABWin]::K($keyCode,$true)}}
     'move' {}
     'scroll' {$d=$a.delta_x;if($a.delta_y){$d=$a.delta_y};$ticks=[Math]::Max(1,[Math]::Min(50,[Math]::Round([Math]::Abs($d)/40,[MidpointRounding]::AwayFromZero)));$wheel=[int]([Math]::Sign($d)*$ticks*120);if($a.delta_y){[ABWin]::M(0x0800,-$wheel)}else{[ABWin]::M(0x1000,$wheel)}}
@@ -587,7 +588,9 @@ function Act($a) {
   }
  } finally {for($i=$pressed.Count-1;$i -ge 0;$i--){[ABWin]::K($pressed[$i],$true)}}
  Check-Cancel
- return @{status='executed';delivery='windows';verified=$false}
+ $receipt=@{status='executed';delivery='windows';verified=$false}
+ if($textDelivery){$receipt.text_delivery=$textDelivery}
+ return $receipt
 }
 while($null -ne ($line=[Console]::ReadLine())) {
  $req=$null;$mutating=$false
