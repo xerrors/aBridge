@@ -232,7 +232,7 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "computer_open",
-    "Launch or activate an app by exact bundle_id. Continue from result.observation, or choose a window from result.window_candidates with computer_observe. Never relaunch to refresh.",
+    "Launch or activate an app by exact bundle_id, or pass both pid and window_id to activate that exact window without launching it. Continue from result.observation, or choose a window from result.window_candidates with computer_observe. Never relaunch to refresh.",
     computerOpenSchema.safeExtend(base),
     (a, signal) => exec("computer_open", a, signal),
   );

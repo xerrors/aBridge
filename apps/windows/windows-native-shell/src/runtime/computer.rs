@@ -193,6 +193,22 @@ impl Computer {
             "computer_observe" => self.observe(args, session, cancel),
             "computer_act" => self.act(args, session, cancel),
             "computer_open" => {
+                if args.get("window_id").is_some() {
+                    // Activate one exact window; never launch or substitute another window.
+                    let target = json!({"pid":args["pid"],"window_id":args["window_id"]});
+                    self.driver.call("open", target.clone(), cancel)?;
+                    self.targets.insert(session.into(), target.clone());
+                    self.observations.remove(session);
+                    let observation = self.observe(
+                        &json!({
+                            "pid":args["pid"], "window_id":args["window_id"],
+                            "screenshot":args["screenshot"].as_bool().unwrap_or(false)
+                        }),
+                        session,
+                        cancel,
+                    )?;
+                    return Ok(json!({"window":target,"observation":observation}));
+                }
                 let started = Instant::now();
                 let bundle = string(args, "bundle_id")?;
                 let apps = self.driver.call("apps", json!({}), cancel)?;

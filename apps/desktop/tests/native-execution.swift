@@ -7,8 +7,9 @@ actor FixtureDriver: DesktopNativeDriver {
     var applicationList: [JSONObject] = [["pid": .number(10), "name": .string("Fixture"), "bundle_id": .string("dev.abridge.fixture"), "running": .bool(true), "active": .bool(true)]]
     var windowList: [JSONObject] = [["pid": .number(10), "window_id": .number(20), "layer": .number(0), "z_index": .number(1), "is_on_screen": .bool(true), "bounds": .object(["x": .number(0), "y": .number(0), "width": .number(100), "height": .number(80)])]]
     var actions: [JSONObject] = [], targets: [JSONObject] = [], released: [String] = []
+    var activations: [JSONObject] = [], launches: [String] = []
     var captures = 0, appQueries = 0, windowQueries = 0
-    var frameValid = true, failObservation = false, failAction = false, failApps = false, failWindows = false
+    var frameValid = true, failObservation = false, failAction = false, failApps = false, failWindows = false, failActivation = false
     var moveDuringCapture = false, focusReported = true, keyboardAvailable = true, windowDelay: UInt64 = 0
     var surfacesOnClick = 0, menuWindowID: Double?
     var focusedWindowID: Double?, mainWindowID: Double?
@@ -31,6 +32,7 @@ actor FixtureDriver: DesktopNativeDriver {
         case "failAction": failAction = value
         case "failApps": failApps = value
         case "failWindows": failWindows = value
+        case "failActivation": failActivation = value
         case "slowWindows": windowDelay = value ? 500_000_000 : 0
         case "noEditor": editableControl = !value
         case "watermark": var overlay = windowList[0]; overlay["window_id"] = .number(21); overlay["title"] = .string("WatermarkWidget"); overlay["bounds"] = .object(["x": .number(0), "y": .number(0), "width": .number(500), "height": .number(500)]); windowList.insert(overlay, at: 0)
@@ -54,7 +56,11 @@ actor FixtureDriver: DesktopNativeDriver {
     func isMenuWindow(pid: Double, candidate: JSONObject, windows: [JSONObject]) async -> Bool {
         candidate.number("window_id") == menuWindowID
     }
-    func open(bundleID: String) async throws {}
+    func open(bundleID: String) async throws { launches.append(bundleID) }
+    func activateWindow(pid: Double, windowID: Double) async throws {
+        if failActivation { throw DesktopError(code: "fixture", message: "fixture") }
+        activations.append(["pid": .number(pid), "window_id": .number(windowID)])
+    }
     func observe(session: String, target: JSONObject, screenshot: Bool) async throws -> JSONObject {
         captures += 1; targets.append(target)
         if failObservation { throw DesktopError(code: "fixture", message: "fixture") }
@@ -398,6 +404,19 @@ func actArgs(_ observation: JSONObject, _ action: JSONObject = ["type": .string(
                 check(result.object("observation")?.object("window")?.number("window_id") == 20, "Focus or main-window proof outranks a larger overlay")
             }
         }
+        let exactDriver = FixtureDriver()
+        await exactDriver.configure("ambiguousWindows")
+        let exactArgs: JSONObject = ["pid": .number(10), "window_id": .number(21)]
+        let exact = try await NativeComputer(native: exactDriver).execute(session: "exact", tool: "computer_open", arguments: exactArgs)
+        check(exact.object("observation")?.object("window")?.number("window_id") == 21, "Exact activation observes the requested window")
+        let exactTarget = await exactDriver.lastTarget()
+        let exactActivations = await exactDriver.activations.count
+        check(exactTarget.number("window_id") == 21 && exactActivations == 1, "Exact activation never substitutes another window")
+        check(await exactDriver.launches.isEmpty, "Exact activation never launches a process")
+        try await refusal("window_id_not_found") { try await NativeComputer(native: FixtureDriver()).execute(session: "gone", tool: "computer_open", arguments: exactArgs) }
+        let failedDriver = FixtureDriver()
+        await failedDriver.configure("ambiguousWindows"); await failedDriver.configure("failActivation")
+        try await refusal("focus_unavailable") { try await NativeComputer(native: failedDriver).execute(session: "failed", tool: "computer_open", arguments: exactArgs) }
         let driver = FixtureDriver()
         let targetComputer = NativeComputer(native: driver)
         await driver.configure("offscreen")

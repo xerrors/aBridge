@@ -146,6 +146,9 @@ actor NativeComputer {
         return .selected(target)
     }
     private func open(_ session: String, _ args: JSONObject) async throws -> JSONObject {
+        if let pid = args.number("pid"), let windowID = args.number("window_id") {
+            return try await activateWindow(session, args, pid: pid, windowID: windowID)
+        }
         guard let bundle = args.string("bundle_id"), try await native.apps().contains(where: { $0.string("bundle_id") == bundle }) else { throw DesktopError(code: "app_not_found", message: "Application is not installed") }
         try assertOpen(session)
         observations.removeValue(forKey: session); targets.removeValue(forKey: session)
@@ -162,6 +165,23 @@ actor NativeComputer {
             base["observation_error"] = .object(["code": .string((error as? DesktopError)?.code ?? "window_unavailable"), "message": .string("Application launch requested; follow-up window observation unavailable")])
         }
         return base
+    }
+    private func activateWindow(_ session: String, _ args: JSONObject, pid: Double, windowID: Double) async throws -> JSONObject {
+        try assertOpen(session)
+        observations.removeValue(forKey: session); targets.removeValue(forKey: session)
+        let windows = try await native.windows(pid: pid)
+        try assertOpen(session)
+        guard windows.contains(where: { $0.number("pid") == pid && $0.number("window_id") == windowID }) else {
+            throw DesktopError(code: "window_id_not_found", message: "The selected window is no longer listed", hint: "Use computer_windows and select the intended replacement explicitly.")
+        }
+        do { try await native.activateWindow(pid: pid, windowID: windowID) }
+        catch {
+            try Task.checkCancellation()
+            throw DesktopError(code: "focus_unavailable", message: "The selected window could not be activated", hint: "Bring the intended window to the front, then refresh it with computer_observe.")
+        }
+        try assertOpen(session)
+        let observation = try await observe(session, ["pid": .number(pid), "window_id": .number(windowID), "screenshot": .bool(args.bool("screenshot") ?? false)])
+        return ["window": .object(["pid": .number(pid), "window_id": .number(windowID)]), "observation": .object(observation)]
     }
     private func openObservation(_ session: String, _ args: JSONObject, _ bundle: String) async throws -> JSONObject {
         for attempt in 0..<16 {

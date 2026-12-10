@@ -518,16 +518,29 @@ export type BrowserAction = z.infer<typeof browserActionSchema>;
 /** Tool arguments are parsed at every untrusted entry using this single contract. */
 export const computerAppsSchema = z.object({ query: z.string().max(200).optional() }).strict();
 export const computerWindowsSchema = z.object({ pid: computerPidSchema }).strict();
-export const computerOpenSchema = z
-  .object({
-    bundle_id: z
-      .string()
-      .min(3)
-      .max(200)
-      .regex(/^[A-Za-z0-9][A-Za-z0-9.-]+$/),
-    screenshot: z.boolean().default(false),
-  })
-  .strict();
+export const COMPUTER_OPEN_MODE_REQUIRED =
+  "Provide bundle_id to launch or activate an app, or both pid and window_id to activate one exact window";
+export const computerOpenSchema = portable(
+  z
+    .object({
+      bundle_id: z
+        .string()
+        .min(3)
+        .max(200)
+        .regex(/^[A-Za-z0-9][A-Za-z0-9.-]+$/)
+        .optional(),
+      pid: computerPidSchema.optional(),
+      window_id: computerWindowIdSchema.optional(),
+      screenshot: z.boolean().default(false),
+    })
+    .strict(),
+  [
+    "or",
+    ["and", ["exists", "bundle_id"], ["not", ["exists", "pid"]], ["not", ["exists", "window_id"]]],
+    ["and", ["not", ["exists", "bundle_id"]], ["exists", "pid"], ["exists", "window_id"]],
+  ],
+  COMPUTER_OPEN_MODE_REQUIRED,
+);
 export const computerObserveSchema = portable(
   portable(
     z
