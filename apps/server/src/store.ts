@@ -958,6 +958,29 @@ export class Store {
   renewSession(id: string, leaseUntil: number): void {
     this.run("UPDATE control_sessions SET lease_until=? WHERE id=? AND status='active'", leaseUntil, id);
   }
+  updateSession(
+    agentConnection: AgentConnection,
+    session: ControlSession,
+    capabilities: Capability[],
+    leaseUntil: number,
+  ): void {
+    this.transaction(() => {
+      this.run(
+        "UPDATE control_sessions SET capabilities=?,lease_until=? WHERE id=? AND status='active'",
+        JSON.stringify(capabilities),
+        leaseUntil,
+        session.id,
+      );
+      this.audit(
+        agentConnection.owner_id,
+        session.device_id,
+        agentConnection.id,
+        null,
+        "session_update",
+        "active",
+      );
+    });
+  }
   operation(id: string): Operation | undefined {
     return this.one("SELECT * FROM operations WHERE id=?", id);
   }

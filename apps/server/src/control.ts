@@ -388,11 +388,16 @@ export class ControlService {
       server_time: this.now(),
     };
   }
-  private inputOccupied(deviceId: string): boolean {
+  private inputOccupied(deviceId: string, exceptSessionId?: string): boolean {
     const now = this.now();
     return this.store
       .sessions(deviceId)
-      .some((session) => session.lease_until > now && session.capabilities.includes("input"));
+      .some(
+        (session) =>
+          session.id !== exceptSessionId &&
+          session.lease_until > now &&
+          session.capabilities.includes("input"),
+      );
   }
   /** Only authorized activity renews a live session; retained results never revive ended sessions. */
   private renewSession(agentConnection: AgentConnection, sessionId: string): void {
@@ -527,6 +532,45 @@ export class ControlService {
     const session = this.authorizedSession(agentConnection, id);
     await this.endSession(session, "Session closed");
     return { session_id: id, status: "stopped" };
+  }
+  /** Capabilities only grow; every check runs before the row changes. */
+  updateSession(agentConnection: AgentConnection, id: string, capabilities: Capability[]): ControlSession {
+    if (
+      !capabilities.length ||
+      new Set(capabilities).size !== capabilities.length ||
+      capabilities.some((cap) => !CAPABILITIES.includes(cap))
+    )
+      throw new BridgeError("invalid_capabilities", "Select valid, unique capabilities", 422);
+    const current = this.currentAgentConnection(agentConnection),
+      session = this.authorizedSession(current, id),
+      device = this.authorizedDevice(current, session.device_id);
+    const resulting = [
+      ...session.capabilities,
+      ...capabilities.filter((cap) => !session.capabilities.includes(cap)),
+    ];
+    const granted = deviceAccess(current, device).capabilities;
+    if (resulting.some((cap) => !granted.includes(cap)))
+      throw new BridgeError("forbidden", "Requested capability is not granted", 403);
+    this.readyConnection(device.id, resulting);
+    if (
+      capabilities.includes("input") &&
+      !session.capabilities.includes("input") &&
+      this.inputOccupied(device.id, session.id)
+    )
+      throw new BridgeError(
+        "desktop_busy",
+        "Desktop input is occupied; close the existing session if you have its ID, or wait for input to be released",
+        409,
+        { input_occupied: true },
+      );
+    this.store.updateSession(
+      current,
+      session,
+      resulting,
+      sessionDeadline(current, this.now() + SESSION_IDLE_SECONDS),
+    );
+    void this.publishBrowserActivity(this.deviceConnections.get(device.id));
+    return this.store.session(session.id)!;
   }
   private async endSession(
     session: ControlSession,
