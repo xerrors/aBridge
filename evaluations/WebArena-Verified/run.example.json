@@ -1,0 +1,67 @@
+{
+  "chrome": "/path/to/chrome-linux64/chrome",
+  "extension": "../../dist/browser",
+  "model": {
+    "baseUrl": "https://model.example/v1",
+    "id": "deepseek-v4.1-flash",
+    "apiKeyEnv": "WEBARENA_MODEL_KEY"
+  },
+  "slots": [
+    {
+      "server_url": "http://127.0.0.1:28765",
+      "device_id": "<browser-device-id-0>",
+      "device_key_env": "WEBARENA_DEVICE_KEY_0",
+      "agent_key_env": "WEBARENA_AGENT_KEY_0",
+      "site_options": {
+        "shopping": {
+          "container_name": "abridge-webarena-0-shopping",
+          "port": 27770,
+          "env_ctrl_port": 27771
+        },
+        "shopping_admin": {
+          "container_name": "abridge-webarena-0-shopping_admin",
+          "port": 27780,
+          "env_ctrl_port": 27781
+        },
+        "reddit": {
+          "container_name": "abridge-webarena-0-reddit",
+          "port": 29999,
+          "env_ctrl_port": 29998
+        },
+        "gitlab": {
+          "container_name": "abridge-webarena-0-gitlab",
+          "port": 28023,
+          "env_ctrl_port": 28024
+        }
+      }
+    },
+    {
+      "server_url": "http://127.0.0.1:28766",
+      "device_id": "<browser-device-id-1>",
+      "device_key_env": "WEBARENA_DEVICE_KEY_1",
+      "agent_key_env": "WEBARENA_AGENT_KEY_1",
+      "site_options": {
+        "shopping": {
+          "container_name": "abridge-webarena-1-shopping",
+          "port": 27870,
+          "env_ctrl_port": 27871
+        },
+        "shopping_admin": {
+          "container_name": "abridge-webarena-1-shopping_admin",
+          "port": 27880,
+          "env_ctrl_port": 27881
+        },
+        "reddit": {
+          "container_name": "abridge-webarena-1-reddit",
+          "port": 30099,
+          "env_ctrl_port": 30098
+        },
+        "gitlab": {
+          "container_name": "abridge-webarena-1-gitlab",
+          "port": 28123,
+          "env_ctrl_port": 28124
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "benchmark": "WebArena-Verified",
+  "dataset_version": "1.0.0",
+  "dataset_sha256": "d65275660814663375028e9017e1f929e3c38321041b125795e2713b52243d30",
+  "scope_sha256": "2e0fc20b3f055e4cca52e986e8a8d8d769521f9cada91753064446ced913bfc5",
+  "scorer": {
+    "source_revision": "6473f72db5dcefc97b5725b59e734504edc28a21"
+  },
+  "build": {
+    "commit": "69d1898a392c76269e8a0d49a2d46d652183d8e2",
+    "server_cli_sha256": "8937c96bd923562dfc9851174ff7e36b71c6f2f7cc8031215fa90c520230ff81",
+    "browser_worker_sha256": "d77e1b18c1a8cc1691272e7fd132200da183f542b86bdf71a878cfec578fe7ea"
+  },
+  "model": {
+    "id": "deepseek-v4.1-flash",
+    "api": "OpenAI-compatible Responses",
+    "request_settings": {
+      "temperature": 0,
+      "max_output_tokens": 32768,
+      "reasoning": {
+        "effort": "high",
+        "summary": "auto"
+      },
+      "store": false
+    }
+  },
+  "summary": {
+    "original": {
+      "tasks": 100,
+      "passed": 79,
+      "failed": 20,
+      "grading_errors": 1
+    },
+    "after_retries": {
+      "tasks": 100,
+      "passed": 79,
+      "failed": 20,
+      "grading_errors": 1
+    }
+  },
+  "tasks": {
+    "success": [
+      11, 15, 21, 25, 28, 29, 31, 44, 50, 64, 66, 67, 96, 105, 108, 110, 111, 113, 116, 127, 143, 149, 163,
+      165, 170, 171, 172, 186, 191, 193, 196, 197, 200, 204, 212, 214, 226, 240, 259, 269, 271, 273, 284, 286,
+      293, 296, 297, 303, 304, 307, 316, 320, 343, 345, 349, 350, 357, 397, 399, 400, 401, 407, 408, 409, 410,
+      415, 416, 418, 580, 581, 584, 596, 597, 598, 603, 610, 615, 618, 624
+    ],
+    "failure": [
+      42, 63, 65, 68, 106, 124, 125, 142, 147, 148, 156, 157, 166, 184, 185, 301, 375, 398, 417, 617
+    ],
+    "error": [235]
+  },
+  "retries": [
+    {
+      "task_id": 235,
+      "method": "regrade",
+      "status": "error",
+      "score": 0
+    },
+    {
+      "task_id": 235,
+      "method": "rerun",
+      "status": "error",
+      "score": 0
+    }
+  ]
+}

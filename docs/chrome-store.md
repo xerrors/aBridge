@@ -55,7 +55,7 @@ You must run or have access to an aBridge Server and configure an MCP client wit
 
 ## 代码与远端命令说明
 
-当前扩展将观察、输入、读取、等待和任务页执行通道打包在本地 JavaScript 内。Server 提交已定义工具及参数；代码模式在 Server 的 QuickJS 引擎组织流程，并可通过 `page.evaluate` 在自有任务页执行 JavaScript。原始 CDP 不对 Agent 开放，也没有专用 Cookie 导出工具；页面脚本可读取站点向页面开放的数据，不能把固定观察的敏感字段过滤视为脚本限制。浏览器执行通过 `chrome.debugger` 完成，生命周期和权限以[浏览器客户端](browser-profile-design.md)为准。
+当前扩展将观察、输入、读取、等待和任务页执行通道打包在本地 JavaScript 内。Server 提交已定义工具及参数；代码模式在 Server 的 QuickJS 引擎组织流程，并可通过 `page.evaluate` 在自有任务页执行 JavaScript。Agent 可查询任务页的 DOM、无障碍树、布局和网络响应，也可订阅页面及网络事件。扩展管理调试连接，未提供专用 Cookie 导出工具；页面脚本可读取站点向页面开放的数据，不能把固定观察的敏感字段过滤视为脚本限制。浏览器执行通过 `chrome.debugger` 完成，生命周期和权限以[浏览器客户端](browser-profile-design.md)为准。
 
 提交时说明扩展内置了哪些操作、Server 传入哪些参数，以及页面脚本在哪里执行。对照 MV3 的 Debugger API 条款及隐私、用途和可审查性要求。[官方 MV3 要求](https://developer.chrome.com/docs/webstore/program-policies/mv3-requirements)
 

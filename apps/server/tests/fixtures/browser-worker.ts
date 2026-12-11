@@ -191,6 +191,10 @@ export function browserWorkerFixture(
         const tab = tabs.get(target.tabId);
         if (!tab) throw Error("Missing task fixture");
         assert.notEqual(target.tabId, 1, "Personal tab must never be inspected");
+        if (method === "Emulation.setFocusEmulationEnabled") {
+          assert.deepEqual(params, { enabled: true });
+          return {};
+        }
         commands.push({ tabId: target.tabId, method, params });
         if (method === "Runtime.evaluate" && params.expression === 'confirm("Fixture dialog")') {
           chrome.debugger.onEvent.emit(target, "Page.javascriptDialogOpening", {

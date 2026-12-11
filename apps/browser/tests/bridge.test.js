@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { BrowserBridge } from "../src/bridge.ts";
 import {
   captureContent,
+  capturePageEvidence,
   prepareInput,
   validateInput,
   validateSelect,
@@ -78,6 +79,8 @@ function fixture() {
           };
         if (method === "DOM.resolveNode") return { object: { objectId: "internal-node-99" } };
         if (method === "Input.dispatchMouseEvent" && rejectWrite) throw Error("Transport lost");
+        if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("pointerStillHits"))
+          return { result: { value: true } };
         if (method === "Runtime.callFunctionOn") return { result: { value: { x: 10, y: 10 } } };
         if (method === "Page.captureScreenshot") return { data: "YWJj" };
         return {};
@@ -85,12 +88,13 @@ function fixture() {
     },
   };
   const bridge = new BrowserBridge(chrome, { now: () => now });
-  const request = (method, session_id = "s1", params = {}) =>
+  const request = (method, session_id = "s1", params = {}, allowLargeEvaluationReceipt = false) =>
     bridge.dispatch({
       id: `request-${++sequence}`,
       method,
       session_id,
       params: method === "act" ? { wait_after_ms: 0, ...params } : params,
+      allowLargeEvaluationReceipt,
     });
   return {
     bridge,
@@ -130,6 +134,8 @@ test("refs resolve backend node handles and click uses native CDP input", async 
     action: { type: "click", element_ref: "e1" },
   });
   assert.equal(act.result.route, "cdp_input");
+  assert.notEqual(act.result.observation.observation_id, obs.observation_id);
+  assert.equal(act.result.invalidated_observation_id, undefined);
   assert.equal(f.calls.find((c) => c[0] === "DOM.resolveNode")[2].backendNodeId, 99);
   const write = f.calls.find((c) => c[0] === "Runtime.callFunctionOn")[2];
   assert.equal(write.objectId, "internal-node-99");
@@ -163,6 +169,8 @@ test("a condition timeout preserves the dispatched input receipt", async () => {
     });
     assert.equal(result.status, "executed");
     assert.equal(result.result.input_dispatched, true);
+    assert.equal(result.result.observation, undefined);
+    assert.equal(result.result.invalidated_observation_id, obs.observation_id);
     assert.equal(result.result.verification.matched, matched);
     if (!matched) assert.equal(result.result.verification.error.code, "wait_timeout");
   }
@@ -631,6 +639,36 @@ test("observation reports text and interactive-list truncation explicitly", asyn
   assert.equal(empty.elements_total, 0);
 });
 
+test("navigation previews keep usable refs and allow the rest of a page to be read on demand", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  const text = "a".repeat(2200) + " end of document";
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: Array.from({ length: 80 }, (_, i) => ({
+          backendDOMNodeId: i + 1,
+          role: { value: "button" },
+          name: { value: "Button " + i },
+        })),
+      };
+    if (method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText"))
+      return { result: { value: { text, truncated: false } } };
+    return send(target, method, params);
+  };
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  const preview = opened.result.observation;
+  assert.ok(JSON.stringify(preview).length <= 3200);
+  assert.equal(preview.text_truncated, true);
+  assert.equal(preview.scan.text_limited, false);
+  assert.ok(preview.elements[0].element_ref);
+  assert.equal(preview.elements_returned, preview.next_element_offset);
+  const next = (await f.request("observe", "s1", { element_offset: preview.next_element_offset })).result;
+  assert.equal(next.elements[0].name, "Button " + preview.elements_returned);
+  assert.equal(next.text, text);
+  assert.equal(next.text_truncated, false);
+});
+
 test("observe preserves a full-size excerpt when the controls and URL fit", async () => {
   const f = fixture(),
     url = "https://example.com/" + "a".repeat(1600),
@@ -1080,6 +1118,79 @@ test("late attach cleanup never detaches a replacement session that owns the sam
   assert.equal(f.bridge.tabs.tasks.get("s2").attached, true);
 });
 
+test("task attach enables focus emulation once and leaves the user's tab alone", async () => {
+  const focus = (calls) => calls.filter((call) => call[0] === "Emulation.setFocusEmulationEnabled");
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  assert.ok(opened.result.observation.observation_id);
+  assert.deepEqual(focus(f.calls), [["Emulation.setFocusEmulationEnabled", { tabId: 2 }, { enabled: true }]]);
+  assert.equal(f.calls[0][1].active, false);
+  await f.request("observe");
+  assert.equal(focus(f.calls).length, 1);
+  assert.equal(
+    f.calls.some((call) => call[0] === "update" && call[2] && call[2].active === true),
+    false,
+  );
+  assert.equal(f.tabs.get(1).url, "https://personal.example/");
+  for (const message of [
+    JSON.stringify({ code: -32601, message: "'Emulation.setFocusEmulationEnabled' wasn't found" }),
+    "Emulation.setFocusEmulationEnabled is not supported",
+  ]) {
+    const missing = fixture();
+    let detaches = 0;
+    missing.chrome.debugger.detach = async () => {
+      detaches++;
+    };
+    const send = missing.chrome.debugger.sendCommand;
+    missing.chrome.debugger.sendCommand = async (target, method, params) => {
+      if (method !== "Emulation.setFocusEmulationEnabled") return send(target, method, params);
+      missing.calls.push([method, target, params]);
+      throw new Error(message);
+    };
+    const result = await missing.request("open", "s1", { url: "https://example.com/" });
+    assert.ok(result.result.observation.observation_id, message);
+    assert.equal(missing.bridge.tabs.tasks.get("s1").attached, true, message);
+    assert.equal(detaches, 0, message);
+    await missing.request("observe");
+    assert.equal(focus(missing.calls).length, 1, message);
+  }
+  const timed = fixture();
+  timed.bridge.tabs.navigationTimeout = 20;
+  let timedDetaches = 0;
+  timed.chrome.debugger.detach = async () => {
+    timedDetaches++;
+  };
+  const timedSend = timed.chrome.debugger.sendCommand;
+  timed.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method !== "Emulation.setFocusEmulationEnabled") return timedSend(target, method, params);
+    timed.calls.push([method, target, params]);
+    return new Promise(() => {});
+  };
+  const timeout = await timed.request("open", "s1", { url: "https://example.com/" });
+  assert.equal(timeout.result.observation_error.code, "observation_timeout");
+  assert.equal(focus(timed.calls).length, 1);
+  assert.equal(timed.bridge.tabs.tasks.get("s1").attached, false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(timedDetaches, 1);
+  const dropped = fixture();
+  let droppedDetaches = 0;
+  dropped.chrome.debugger.detach = async () => {
+    droppedDetaches++;
+  };
+  const droppedSend = dropped.chrome.debugger.sendCommand;
+  dropped.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method !== "Emulation.setFocusEmulationEnabled") return droppedSend(target, method, params);
+    dropped.calls.push([method, target, params]);
+    dropped.chrome.debugger.onDetach.emit({ tabId: target.tabId });
+    return new Promise(() => {});
+  };
+  const disconnected = await dropped.request("open", "s1", { url: "https://example.com/" });
+  assert.equal(disconnected.result.observation_error.code, "stale_observation");
+  assert.equal(dropped.bridge.tabs.tasks.get("s1").attached, false);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(droppedDetaches, 1);
+});
+
 test("protected field values never affect query matches, truncation or returned metadata", async () => {
   const f = fixture();
   await f.request("open", "s1", { url: "https://example.com/" });
@@ -1223,9 +1334,9 @@ test("nested table rows and cells retain their owning table", () => {
     "document",
     "HTMLTableElement",
     "selector",
-    "return (" + captureContent.toString() + ")(selector, 'table')",
+    "return (" + captureContent.toString() + ")(selector, 'table', () => undefined)",
   );
-  const document = { body, querySelector: () => outer };
+  const document = { body, querySelector: () => outer, querySelectorAll: () => [outer] };
   const all = read(document, Table, undefined);
   assert.deepEqual(
     all.map(({ table, row, cells }) => [table, row, cells.map((c) => c.text)]),
@@ -1235,6 +1346,375 @@ test("nested table rows and cells retain their owning table", () => {
     ],
   );
   assert.deepEqual(read(document, Table, "#outer"), all.slice(0, 1));
+});
+
+test("explicit table selector reports every match instead of reading the first table", async () => {
+  const secret = "ledger-cell-secret";
+  class Table {
+    constructor(id, cellText) {
+      this.localName = "table";
+      this.id = id;
+      this.innerText = "visible-" + id;
+      this.rows = [{ cells: [{ innerText: cellText, rowSpan: 1, colSpan: 1 }] }];
+    }
+    querySelector() {
+      return null;
+    }
+    querySelectorAll() {
+      return [];
+    }
+  }
+  const orders = new Table("orders", secret);
+  const draft = new Table("draft", "other-cell-secret");
+  const box = (id, table) => ({
+    localName: "div",
+    id,
+    querySelector: (selector) => (selector === "table" ? table : null),
+    querySelectorAll: (selector) => (selector === "table" ? [table] : []),
+  });
+  const panel = box("panel", orders);
+  const other = box("other", draft);
+  const bare = {
+    localName: "section",
+    id: "",
+    parentElement: { id: "region-9" },
+    querySelector: () => null,
+  };
+  const bareNext = {
+    localName: "section",
+    id: "",
+    parentElement: { id: "region-8" },
+    querySelector: () => null,
+  };
+  const document = {
+    body: { querySelectorAll: (selector) => (selector === "table" ? [orders, draft] : []) },
+    querySelector: (selector) => (selector === ".card" || selector === "#orders" ? orders : null),
+    querySelectorAll: (selector) => {
+      if (selector === ".card") return [panel, other];
+      if (selector === "#orders") return [orders];
+      if (selector === "#panel") return [panel];
+      if (selector === ".bare") return [bare, bareNext];
+      if (selector === ".missing") return [];
+      return [];
+    },
+  };
+  const read = new Function(
+    "document",
+    "HTMLTableElement",
+    "selector",
+    "format",
+    "return (" + captureContent.toString() + ")(selector, format, () => undefined)",
+  );
+  const ambiguous = read(document, Table, ".card", "table");
+  assert.equal(ambiguous.ambiguous, 2);
+  assert.deepEqual(ambiguous.targets, []);
+  assert.equal(JSON.stringify(ambiguous).includes(secret), false);
+  assert.deepEqual(read(document, Table, ".bare", "table").targets, []);
+  assert.equal(read(document, Table, ".card", "text"), "visible-orders");
+  assert.throws(() => read(document, Table, ".missing", "table"), /Read target missing/);
+  const all = read(document, Table, undefined, "table");
+  assert.equal(all.length, 2);
+  assert.equal(all[0].cells[0].text, secret);
+  assert.equal(read(document, Table, "#panel", "table")[0].cells[0].text, secret);
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("captureContent")
+      ? { result: { value: ambiguous } }
+      : send(target, method, params);
+  const refused = await f.request("read", "s1", { mode: "tables", selector: ".card" });
+  assert.equal(refused.status, "refused");
+  assert.equal(refused.error.code, "target_not_unique");
+  assert.match(refused.error.message, /命中 2 个元素/);
+  assert.doesNotMatch(refused.error.message, /可缩小范围|仅列出部分/);
+  assert.equal(refused.error.message.includes(secret), false);
+  assert.equal(f.bridge.tabs.tasks.get("s1").snapshot, undefined);
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("captureContent")
+      ? { result: { value: read(document, Table, "#orders", "table") } }
+      : send(target, method, params);
+  const chosen = (await f.request("read", "s1", { mode: "tables", selector: "#orders" })).result;
+  assert.equal(chosen.rows[0].cells[0].text, secret);
+  assert.equal(chosen.rows.length, 1);
+});
+
+test("observed table selectors resolve ID-less tables and preserve long table IDs", async () => {
+  class Table {
+    localName = "table";
+    id = "";
+    constructor(values) {
+      this.rows = values.map((innerText) => ({ cells: [{ innerText, rowSpan: 1, colSpan: 1 }] }));
+    }
+  }
+  const first = new Table(["Choose a filter"]);
+  const second = new Table(["Apples", "Pears"]);
+  const third = new Table(["Oranges"]);
+  third.id = "catalog-report-table-" + "x".repeat(22);
+  third.getAttribute = (name) => (name === "aria-busy" ? "true" : null);
+  const longSelector = "#" + third.id;
+  const tables = new Map([
+    ["table", [first, second, third]],
+    ["table:nth-of-type(1)", [first]],
+    ["table:nth-of-type(2)", [second]],
+    [longSelector, [third]],
+    ["[aria-current],[aria-sort],[aria-busy]", [third]],
+  ]);
+  const document = {
+    baseURI: "https://example.com/",
+    body: {
+      localName: "body",
+      innerText: "Product list",
+      children: [first, second, third],
+      querySelectorAll: (selector) => tables.get(selector) ?? [],
+    },
+    querySelectorAll: (selector) => tables.get(selector) ?? [],
+  };
+  for (const table of [first, second, third]) {
+    table.ownerDocument = document;
+    table.parentElement = document.body;
+  }
+  const f = fixture();
+  await f.request("open", "s1", { url: document.baseURI });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && /capturePageEvidence|captureContent/.test(params.expression)) {
+      return {
+        result: {
+          value: runInNewContext(params.expression, {
+            document,
+            HTMLTableElement: Table,
+            CSS: { escape: (s) => s },
+          }),
+        },
+      };
+    }
+    return send(target, method, params);
+  };
+  const observation = (await f.request("observe")).result;
+  const selector = "table:nth-of-type(2)";
+  assert.ok(observation.structure.includes('table rows=2 selector="' + selector + '"'));
+  assert.ok(observation.structure.includes('table rows=1 selector="' + longSelector + '"'));
+  assert.ok(observation.structure.includes("table aria-busy=true"));
+  assert.ok(!observation.structure.includes("table" + longSelector.slice(0, 33)));
+  const ambiguous = await f.request("read", "s1", { mode: "tables", selector: "table" });
+  assert.equal(ambiguous.status, "refused");
+  assert.ok(ambiguous.error.message.includes('"' + selector + '" rows=2'));
+  assert.equal(ambiguous.error.message.includes("Apples"), false);
+  const scoped = await f.request("read", "s1", { mode: "tables", selector });
+  assert.equal(scoped.status, "executed");
+  assert.deepEqual(
+    Array.from(scoped.result.rows, (row) => row.cells[0].text),
+    ["Apples", "Pears"],
+  );
+  const byLongId = await f.request("read", "s1", { mode: "tables", selector: longSelector });
+  assert.equal(byLongId.status, "executed");
+  assert.equal(byLongId.result.rows[0].cells[0].text, "Oranges");
+});
+
+test("observe attaches a bounded structural note from the same page read", async () => {
+  const secret = "form-secret-value";
+  const header = { tagName: "TH", innerText: "Item Name", querySelector: () => null };
+  const hidden = {
+    tagName: "TH",
+    innerText: secret,
+    querySelector: () => ({ tagName: "INPUT" }),
+  };
+  const table = {
+    localName: "table",
+    id: "stock",
+    rows: { length: 5 },
+    tHead: { rows: { 0: { cells: [header, hidden] }, length: 1 } },
+    getAttribute: (name) => (name === "aria-busy" ? "true" : null),
+    querySelectorAll: () => [],
+  };
+  const current = {
+    localName: "a",
+    id: "today",
+    innerText: "Today",
+    getAttribute: (name) => (name === "aria-current" ? "page" : null),
+  };
+  const sorted = {
+    localName: "th",
+    id: "price",
+    innerText: "Price",
+    getAttribute: (name) => (name === "aria-sort" ? "ascending" : null),
+  };
+  const button = {
+    localName: "button",
+    id: "save",
+    innerText: "Save",
+    getAttribute: (name) => (name === "aria-busy" ? "true" : null),
+  };
+  const field = {
+    localName: "input",
+    id: "qty",
+    value: secret,
+    innerText: secret,
+    getAttribute: (name) => (name === "aria-busy" ? "true" : null),
+  };
+  const body = {
+    localName: "body",
+    innerText: "Catalog\nItem Name",
+    getAttribute: () => null,
+    querySelectorAll: (selector) => {
+      if (selector === "table") return [table];
+      if (selector.includes("aria-current")) return [current, sorted, button, field, table];
+      return [];
+    },
+  };
+  const scan = new Function(
+    "document",
+    "return function(limit){return (" +
+      capturePageEvidence.toString() +
+      ").call(this,limit,() => undefined)}",
+  )({
+    body,
+    baseURI: "https://fixture.example/catalog",
+  });
+  const page = scan(120000);
+  assert.equal(page.text, "Catalog\nItem Name");
+  assert.equal(page.truncated, false);
+  assert.equal(page.base_uri, "https://fixture.example/catalog");
+  assert.match(page.hint, /a#today aria-current=page Today/);
+  assert.match(page.hint, /th#price aria-sort=ascending Price/);
+  assert.match(page.hint, /button#save aria-busy=true Save/);
+  assert.match(page.hint, /input#qty aria-busy=true/);
+  assert.match(page.hint, /table aria-busy=true/);
+  assert.match(page.hint, /table rows=5 cols=Item Name/);
+  assert.equal(page.hint.includes(secret), false);
+  assert.equal(page.hint.includes("truncated"), false);
+  assert.ok(page.hint.length <= 400);
+  assert.deepEqual(
+    new Function(
+      "document",
+      "return function(limit){return (" +
+        capturePageEvidence.toString() +
+        ").call(this,limit,() => undefined)}",
+    )({
+      body: {
+        innerText: "Catalog",
+        querySelectorAll() {
+          throw new Error("selector");
+        },
+      },
+      baseURI: "https://fixture.example/catalog",
+    })(120000),
+    { text: "Catalog", truncated: false, base_uri: "https://fixture.example/catalog" },
+  );
+  const scoped = scan.call(
+    {
+      isConnected: true,
+      innerText: "Only the card",
+      localName: "section",
+      id: "card",
+      getAttribute: () => null,
+      querySelectorAll: () => [],
+    },
+    5,
+  );
+  assert.equal(scoped.text, "Only ");
+  assert.equal(scoped.truncated, true);
+  assert.equal(scoped.hint, undefined);
+  const many = [];
+  for (let index = 0; index < 12; index++)
+    many.push({
+      localName: "a",
+      id: "n" + index + "x".repeat(40),
+      getAttribute: (name) => (name === "aria-current" ? "page" : null),
+    });
+  const limited = new Function(
+    "document",
+    "return function(limit){return (" +
+      capturePageEvidence.toString() +
+      ").call(this,limit,() => undefined)}",
+  )({
+    body: {
+      localName: "body",
+      innerText: "x",
+      getAttribute: () => null,
+      querySelectorAll: (selector) => (selector.includes("aria") ? many : []),
+    },
+    baseURI: "https://fixture.example/",
+  })(100);
+  assert.ok(limited.hint.length <= 400);
+  assert.match(limited.hint, /truncated/);
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  let capturePageEvidenceCalls = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")) {
+      assert.match(params.expression, /capturePageEvidence/);
+      capturePageEvidenceCalls += 1;
+      return {
+        result: {
+          value: { text: "Catalog", truncated: false, base_uri: "https://example.com/", hint: page.hint },
+        },
+      };
+    }
+    return send(target, method, params);
+  };
+  const obs = (await f.request("observe")).result;
+  assert.equal(obs.structure, page.hint);
+  assert.equal(obs.text, "Catalog");
+  assert.equal(capturePageEvidenceCalls, 1);
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
+      ? {
+          result: {
+            value: {
+              text: "Catalog",
+              truncated: false,
+              base_uri: "https://example.com/",
+              hint: "x".repeat(401),
+            },
+          },
+        }
+      : send(target, method, params);
+  assert.equal((await f.request("observe")).result.structure, undefined);
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
+      ? {
+          result: {
+            value: {
+              text: "Catalog",
+              truncated: false,
+              base_uri: "https://example.com/",
+              hint: { id: "stock" },
+            },
+          },
+        }
+      : send(target, method, params);
+  assert.equal((await f.request("observe")).result.structure, undefined);
+  const text = "\u0001".repeat(3500);
+  const observeFilled = async (hint) => {
+    const filled = fixture();
+    await filled.request("open", "s1", { url: "https://example.com/" });
+    const forward = filled.chrome.debugger.sendCommand;
+    filled.chrome.debugger.sendCommand = async (target, method, params) =>
+      method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
+        ? {
+            result: {
+              value: {
+                text,
+                truncated: false,
+                base_uri: "https://example.com/",
+                ...(hint === undefined ? {} : { hint }),
+              },
+            },
+          }
+        : forward(target, method, params);
+    return (await filled.request("observe")).result;
+  };
+  const plain = await observeFilled(undefined);
+  const noted = await observeFilled(page.hint);
+  assert.equal(noted.text, plain.text);
+  assert.equal(noted.text_truncated, plain.text_truncated);
+  assert.ok(
+    JSON.stringify(noted).length <= JSON.stringify(plain).length + JSON.stringify(page.hint).length + 20,
+  );
+  if (noted.structure !== undefined) assert.equal(noted.structure, page.hint);
 });
 
 test("table snapshots preserve row and merged-cell metadata with pagination", async () => {
@@ -1352,6 +1832,148 @@ test("evaluate returns bounded serializable values and never replays failed scri
   assert.equal(f.bridge.tabs.tasks.size, 1);
   assert.deepEqual(f.removed, []);
   assert.equal(f.tabs.has(2), true);
+});
+
+test("css count reads matches without dropping or renewing the observation", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const observed = (await f.request("observe")).result;
+  const observation = f.bridge.tabs.tasks.get("s1").observation;
+  assert.equal(observation.id, observed.observation_id);
+  const { result: child } = await api(f, "new_page", { url: "https://child.example/" });
+  const childObserved = (await api(f, "observe", {}, child.id)).result;
+  const childPage = [...f.bridge.tabs.tasks.values()].find((page) => page.pageId === child.id);
+  const childObservation = childPage.observation;
+  assert.equal(childObservation.id, childObserved.observation_id);
+  assert.notEqual(childObservation, observation);
+  f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Runtime.executionContextCreated", {
+    context: { id: 73, auxData: { frameId: "child-frame", isDefault: true } },
+  });
+  f.chrome.debugger.onEvent.emit({ tabId: childPage.tabId }, "Runtime.executionContextCreated", {
+    context: { id: 81, auxData: { frameId: "child-frame", isDefault: true } },
+  });
+  const send = f.chrome.debugger.sendCommand;
+  const selectors = [];
+  const countedIn = [];
+  let mutated = false;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.objectGroup === "abridge-frame") {
+      if (params.expression.includes(JSON.stringify("["))) return { result: { value: "invalid_selector" } };
+      return { result: { objectId: "frame-element" } };
+    }
+    if (method === "DOM.describeNode" && params.objectId === "frame-element")
+      return { node: { frameId: "child-frame" } };
+    if (
+      method === "Runtime.evaluate" &&
+      typeof params.expression === "string" &&
+      params.expression.includes("document.querySelectorAll(")
+    ) {
+      countedIn.push({ tabId: target.tabId, contextId: params.contextId, expression: params.expression });
+      if (params.expression.includes(JSON.stringify("#empty-result"))) return { result: {} };
+      const document = {
+        querySelectorAll(selector) {
+          selectors.push(selector);
+          if (selector === "[") throw new DOMException("invalid selector", "SyntaxError");
+          if (selector === ".none") return [];
+          if (selector === ".row") return [{}, {}];
+          if (selector === '.row[data-id="x"]') return [{}];
+          if (selector === '"];mutated=true;//') return [];
+          throw new Error("unexpected");
+        },
+      };
+      try {
+        return { result: { value: Function("document", `return ${params.expression}`)(document) } };
+      } catch (error) {
+        return { exceptionDetails: { text: error.message, exception: { description: error.message } } };
+      }
+    }
+    return send(target, method, params);
+  };
+  const main = await api(f, "count", { selector: ".row" });
+  assert.equal(main.status, "executed");
+  assert.equal(main.result.value, 2);
+  assert.equal(
+    countedIn.at(-1).expression,
+    '(()=>{try{return document.querySelectorAll(".row").length}catch(error){if(error&&error.name==="SyntaxError")return "invalid_selector";throw error}})()',
+  );
+  assert.equal(countedIn.at(-1).contextId, undefined);
+  assert.equal(countedIn.at(-1).tabId, 2);
+  assert.equal(selectors.at(-1), ".row");
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const none = await api(f, "count", { selector: ".none" });
+  assert.equal(none.result.value, 0);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const quoted = '.row[data-id="x"]';
+  assert.equal((await api(f, "count", { selector: quoted })).result.value, 1);
+  assert.equal(selectors.at(-1), quoted);
+  const sneaky = '"];mutated=true;//';
+  assert.equal((await api(f, "count", { selector: sneaky })).result.value, 0);
+  assert.equal(selectors.at(-1), sneaky);
+  assert.equal(mutated, false);
+  const invalid = await api(f, "count", { selector: "[" });
+  assert.equal(invalid.status, "refused");
+  assert.equal(invalid.error.code, "invalid_selector");
+  assert.notEqual(invalid.status, "outcome_unknown");
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const exploded = await api(f, "count", { selector: ".explode" });
+  assert.equal(exploded.status, "failed");
+  assert.equal(exploded.error.code, "page_script_failed");
+  assert.equal(exploded.result, undefined);
+  assert.notEqual(exploded.status, "outcome_unknown");
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const empty = await api(f, "count", { selector: "#empty-result" });
+  assert.equal(empty.status, "failed");
+  assert.equal(empty.error.code, "read_failed");
+  assert.equal(empty.result, undefined);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const before = f.calls.length;
+  const injected = await api(f, "count", { selector: ".row", expression: "window.hacked=1" });
+  assert.equal(injected.status, "refused");
+  assert.equal(injected.error.code, "invalid_params");
+  assert.equal(f.calls.length, before);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const framed = await api(f, "count", { selector: ".row", frame_selector: "#box" });
+  assert.equal(framed.result.value, 2);
+  assert.equal(countedIn.at(-1).contextId, 73);
+  assert.equal(countedIn.at(-1).tabId, 2);
+  const badFrame = await api(f, "count", { selector: ".row", frame_selector: "[" });
+  assert.equal(badFrame.status, "refused");
+  assert.equal(badFrame.error.code, "invalid_selector");
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const childCount = await api(f, "count", { selector: ".row" }, child.id);
+  assert.equal(childCount.result.value, 2);
+  assert.equal(countedIn.at(-1).tabId, childPage.tabId);
+  assert.equal(countedIn.at(-1).contextId, undefined);
+  assert.equal(childPage.observation, childObservation);
+  const childFrame = await api(f, "count", { selector: ".none", frame_selector: "#box" }, child.id);
+  assert.equal(childFrame.result.value, 0);
+  assert.equal(countedIn.at(-1).tabId, childPage.tabId);
+  assert.equal(countedIn.at(-1).contextId, 81);
+  assert.equal(childPage.observation, childObservation);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const expires = observation.expires;
+  const childExpires = childObservation.expires;
+  f.advance(70000);
+  const again = await api(f, "count", { selector: ".row" });
+  assert.equal(again.result.value, 2);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  assert.equal(observation.id, observed.observation_id);
+  assert.equal(observation.expires, expires);
+  assert.equal(childPage.observation, childObservation);
+  assert.equal(childObservation.id, childObserved.observation_id);
+  assert.equal(childObservation.expires, childExpires);
+  assert.ok(observation.expires <= f.bridge.now());
+  const stale = await f.request("act", "s1", {
+    observation_id: observation.id,
+    action: { type: "click", element_ref: "e1" },
+    observe_after: false,
+  });
+  assert.equal(stale.error.code, "stale_observation");
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, observation);
+  const written = await f.request("evaluate", "s1", { expression: "1+1" });
+  assert.equal(written.status, "executed");
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, null);
+  assert.equal(childPage.observation, childObservation);
 });
 
 test("locator actions resolve each target anew and reject ambiguous selectors", async () => {
@@ -1599,14 +2221,18 @@ test("same-origin frames evaluate in their default context and unsupported frame
   assert.equal(evaluations.length, 4, "Destroyed contexts cannot run in the main document");
   unsupported = true;
   const before = f.calls.length;
-  for (const method of ["read", "wait", "evaluate", "locate_act"]) {
+  for (const method of ["read", "wait", "evaluate", "locate_act", "count"]) {
     const params = {
       read: { ...args, selector: "#name" },
       wait: { ...args, selector: "#name" },
       evaluate: { ...args, expression: "6*7" },
       locate_act: { ...args, selector: "#name", action: { type: "fill", text: "wrong document" } },
+      count: { ...args, selector: ".row" },
     };
-    const result = await f.request(method, "s1", params[method]);
+    const result =
+      method === "count"
+        ? await api(f, "count", params.count)
+        : await f.request(method, "s1", params[method]);
     assert.equal(result.error.code, "unsupported_frame");
   }
   assert.equal(f.calls.slice(before).filter((call) => call[0].startsWith("Input.")).length, 0);
@@ -1789,36 +2415,62 @@ test("native frame coordinates reject transformed frame ancestors", () => {
   assert.throws(() => prepareInput.call(target), /Transformed frames are unsupported/);
 });
 
-test("native input waits for compositor readiness and refuses failed or navigated paint without clicking", async () => {
-  for (const failure of [false, true, "navigation", "timeout"]) {
+test("a click checks its original point after mousemove and never waits for a screenshot", async () => {
+  for (const hit of [true, false]) {
     const f = fixture();
-    await f.request("open", "s1", { url: "https://example.com/" });
+    const opened = await f.request("open", "s1", { url: "https://example.com/" });
     const command = f.chrome.debugger.sendCommand;
-    let painted = false;
+    const stages = [];
     f.chrome.debugger.sendCommand = async (target, method, params) => {
-      if (method === "Page.captureScreenshot") {
-        assert.equal(params.clip.width, 1);
-        if (failure === true) throw Error("Compositor unavailable");
-        if (failure === "timeout") return new Promise(() => {});
-        if (failure === "navigation") f.chrome.tabs.onUpdated.emit(2, { status: "loading" });
-        painted = true;
+      if (method === "Page.captureScreenshot") throw Error("Unexpected screenshot");
+      if (method === "Input.dispatchMouseEvent") stages.push(params.type);
+      if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("pointerStillHits")) {
+        stages.push("hit-test");
+        return { result: { value: hit } };
       }
-      if (method.startsWith("Input.")) assert.equal(painted, true);
       return command(target, method, params);
     };
-    const observation = (await f.request("observe")).result;
     const result = await f.request("act", "s1", {
-      observation_id: observation.observation_id,
+      observation_id: opened.result.observation.observation_id,
       action: { type: "click", element_ref: "e1" },
       observe_after: false,
     });
-    assert.equal(Boolean(result.error), Boolean(failure));
-    const presses = f.calls.filter(
-      (c) => c[0] === "Input.dispatchMouseEvent" && c[2].type === "mousePressed",
-    );
-    assert.equal(presses.length, failure ? 0 : 1);
-    assert.equal(result.result?.image_base64, undefined);
+    assert.deepEqual(stages, ["mouseMoved", "hit-test", ...(hit ? ["mousePressed", "mouseReleased"] : [])]);
+    if (hit) assert.equal(result.result.input_dispatched, true);
+    else {
+      assert.equal(result.error.code, "pointer_target_changed");
+      assert.equal(result.error.input_dispatched, false);
+    }
   }
+});
+
+test("fill and press deliver native input when the compositor warmup capture fails", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const command = f.chrome.debugger.sendCommand;
+  let captures = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Page.captureScreenshot" && params.clip?.width === 1) {
+      captures++;
+      throw Error("Compositor unavailable");
+    }
+    return command(target, method, params);
+  };
+  let observation_id = (await f.request("observe")).result.observation_id;
+  for (const action of [
+    { type: "fill", element_ref: "e2", text: "typed" },
+    { type: "press", element_ref: "e1", key: "Enter" },
+  ]) {
+    const result = await f.request("act", "s1", { observation_id, action });
+    assert.equal(result.result?.executed, true, action.type);
+    observation_id = result.result.observation.observation_id;
+  }
+  assert.equal(captures, 0);
+  assert.equal(f.calls.find((call) => call[0] === "Input.insertText")[2].text, "typed");
+  assert.deepEqual(
+    f.calls.filter((call) => call[0] === "Input.dispatchKeyEvent").map((call) => call[2].type),
+    ["keyDown", "keyUp"],
+  );
 });
 
 test("native click holds before releasing and rejects invalid durations before input", async () => {
@@ -1932,6 +2584,34 @@ test("concurrent cleanup waits for the same removal before a new task starts", a
   await Promise.all([first, second]);
   assert.equal((await opening).result.tab_id, 3);
   assert.equal(calls, 1);
+});
+
+test("field reads keep the same refs and expiry while evaluation invalidates those refs", async () => {
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/" });
+  const session = f.bridge.tabs.tasks.get("s1");
+  const observation = session.observation;
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (...args) => {
+    if (args[1] === "Runtime.evaluate" && args[2].expression.includes("function captureFields"))
+      return { result: { value: { fields: [{ type: "text", value: "draft" }], truncated: false } } };
+    return send(...args);
+  };
+  const status = await f.request("read", "s1", { mode: "fields", selector: "#form" });
+  assert.equal(status.status, "executed");
+  assert.deepEqual(status.result.fields, [{ type: "text", value: "draft" }]);
+  assert.equal(session.observation, observation);
+  const params = {
+    observation_id: opened.result.observation.observation_id,
+    action: { type: "click", element_ref: "e1" },
+    observe_after: false,
+  };
+  assert.equal((await f.request("act", "s1", params)).status, "executed");
+  const next = (await f.request("observe", "s1")).result;
+  assert.equal((await f.request("evaluate", "s1", { expression: "1" })).status, "executed");
+  const stale = await f.request("act", "s1", { ...params, observation_id: next.observation_id });
+  assert.equal(stale.error.input_dispatched, false);
+  assert.match(stale.error.message, /页面求值已提交/);
 });
 
 test("evaluate setup timeout does not submit a script or consume the observation", async () => {
@@ -2184,6 +2864,48 @@ test("pure validation accepts root keyboard actions and rejects readonly without
   assert.equal(validateInput.call({ nodeType: 9 }, "press"), null);
   assert.match(validateInput.call({ nodeType: 9 }, "click"), /根节点/);
   assert.match(validateInput.call({ nodeType: 1, readOnly: true }, "fill"), /只读/);
+});
+
+test("document refs advertise the actions accepted by browser input validation", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: [
+          {
+            backendDOMNodeId: 400,
+            role: { value: "RootWebArea" },
+            name: { value: "Dashboard" },
+            properties: [{ name: "focusable", value: { value: true } }],
+          },
+          { backendDOMNodeId: 401, role: { value: "button" }, name: { value: "Filters" } },
+        ],
+      };
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("validateInput"))
+      return {
+        result: {
+          value: runInNewContext(`(${params.functionDeclaration}).call({nodeType:9}, action)`, {
+            action: params.arguments[0].value,
+          }),
+        },
+      };
+    return send(target, method, params);
+  };
+  const { observation } = (await f.request("open", "s1", { url: "https://example.com/" })).result;
+  const [document, button] = observation.elements;
+  assert.deepEqual(document.available_actions, ["press", "scroll"]);
+  assert.equal(button.available_actions, undefined);
+  const act = (type, options) =>
+    f.request("act", "s1", {
+      observation_id: observation.observation_id,
+      action: { type, element_ref: document.element_ref, ...options },
+      observe_after: false,
+    });
+  const rejected = await act("click");
+  assert.equal(rejected.status, "refused");
+  assert.match(rejected.error.message, /根节点/);
+  assert.equal((await act("press", { key: "Escape" })).status, "executed");
 });
 
 test("text references target glyph bounds rather than a mixed container's center", () => {
@@ -2738,8 +3460,11 @@ test("input reports only observed direct child tabs and keeps the task on its ow
     observation_id: opened.result.observation.observation_id,
     action: { type: "click", element_ref: "e1" },
   });
+  const childId = action.result.opened_tabs[0].id;
+  assert.equal(typeof childId, "string");
   assert.deepEqual(action.result.opened_tabs, [
     {
+      id: childId,
       tab_id: 21,
       url: "https://example.com/details",
       title: "Details",
@@ -2780,7 +3505,9 @@ test("a registered blank child can report its first URL after input returns", as
     observe_after: false,
     verify: { selector: "#status" },
   });
-  assert.deepEqual(action.result.opened_tabs, [{ tab_id: 21 }]);
+  const childId = action.result.opened_tabs[0].id;
+  assert.equal(typeof childId, "string");
+  assert.deepEqual(action.result.opened_tabs, [{ id: childId, tab_id: 21 }]);
   const url = "https://example.com/details";
   f.chrome.tabs.onUpdated.emit(
     21,
@@ -2799,6 +3526,7 @@ test("a registered blank child can report its first URL after input returns", as
     { id: 21, url: "https://example.com/unrelated", title: "Unrelated" },
   );
   assert.deepEqual((await f.request("observe")).result.opened_tabs[0], {
+    id: childId,
     tab_id: 21,
     url,
     title: "Details",
@@ -2986,6 +3714,7 @@ test("a lost press preparation receipt leaves the page open and invalidates the 
     action: { type: "press", element_ref: "e1", key: "Enter" },
   });
   assert.equal(result.status, "outcome_unknown");
+  assert.equal(result.error.input_dispatched, false);
   assert.equal(result.error.recovery.action, "browser_observe");
   assert.equal((await f.request("state")).result.observation_id, undefined);
   assert.ok(f.tabs.has(2));
@@ -3118,7 +3847,7 @@ test("a zero-delta DOM scroll is refused as scroll_no_effect and keeps the task 
   assert.ok((await f.request("observe")).result.observation_id);
 });
 
-test("an oversized evaluate result reports a known failure and keeps the page open", async () => {
+test("evaluate accepts a bounded UTF-8 result and keeps the page open on excess bytes", async () => {
   const f = fixture();
   await f.request("open", "s1", { url: "https://example.com/" });
   const send = f.chrome.debugger.sendCommand;
@@ -3126,7 +3855,11 @@ test("an oversized evaluate result reports a known failure and keeps the page op
   f.chrome.debugger.sendCommand = async (target, method, params) => {
     if (method === "Runtime.evaluate" && params.expression === "huge") {
       runs++;
-      return { result: { value: "x".repeat(30000) } };
+      return { result: { value: "界".repeat(180000) } };
+    }
+    if (method === "Runtime.evaluate" && params.expression === "bounded") {
+      runs++;
+      return { result: { value: "界".repeat(30000) } };
     }
     if (method === "Runtime.evaluate" && params.expression === "small") {
       runs++;
@@ -3135,16 +3868,24 @@ test("an oversized evaluate result reports a known failure and keeps the page op
     return send(target, method, params);
   };
   assert.equal((await f.request("evaluate", "s1", { expression: "small" })).result.value.length, 100);
-  const huge = await f.request("evaluate", "s1", { expression: "huge" });
+  const legacy = await f.request("evaluate", "s1", { expression: "bounded" });
+  assert.equal(legacy.status, "failed");
+  assert.equal(legacy.error.code, "result_too_large");
+  assert.match(legacy.error.message, /24000 个 JSON 字符/);
+  const bounded = await f.request("evaluate", "s1", { expression: "bounded" }, true);
+  assert.equal(bounded.status, "executed");
+  assert.equal(bounded.result.value, "界".repeat(30000));
+  const huge = await f.request("evaluate", "s1", { expression: "huge" }, true);
   assert.equal(huge.status, "failed");
   assert.equal(huge.error.code, "result_too_large");
+  assert.match(huge.error.message, /524288 字节.*page\.read.*不要重放写操作/);
   assert.equal(huge.error.recovery.action, "browser_observe");
   assert.equal(huge.error.recovery.task_tab, "open");
   assert.equal(huge.error.cause, undefined, "The size check runs outside the uncertain-outcome conversion");
   assert.deepEqual(f.removed, []);
   assert.equal(f.tabs.has(2), true);
   assert.equal(f.bridge.tabs.tasks.size, 1);
-  assert.equal(runs, 2, "The oversized script is never replayed");
+  assert.equal(runs, 4, "An oversized result never replays the script");
   assert.ok((await f.request("observe")).result.observation_id);
 });
 
@@ -3172,9 +3913,9 @@ test("a stale observation before the commit point is definite, carries page iden
   let preparations = 0;
   f.chrome.debugger.sendCommand = async (target, method, params) => {
     const result = await send(target, method, params);
-    // The second prepareInput runs after the discarded one-pixel capture, still before any input.
+    // Navigation races with preparation, before any native input.
     if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("prepareInput")) {
-      if (++preparations === 2) {
+      if (++preparations === 1) {
         const tab = f.tabs.get(2);
         tab.url = "https://example.com/after";
         tab.title = "After";
@@ -3187,7 +3928,8 @@ test("a stale observation before the commit point is definite, carries page iden
     observation_id: opened.result.observation.observation_id,
     action: { type: "click", element_ref: "e1" },
   });
-  assert.equal(preparations, 2);
+  assert.equal(preparations, 1);
+  assert.equal(result.error.input_dispatched, false);
   assert.equal(result.status, "refused");
   assert.equal(result.error.code, "stale_observation");
   assert.equal(result.error.recovery, undefined, "A definite refusal carries no uncertain recovery");
@@ -3227,4 +3969,446 @@ test("post-action verification reports effect_verified alongside the receipt", a
   });
   assert.equal(plain.result.effect_verified, undefined);
   assert.equal(plain.result.verification, undefined);
+});
+
+test("form receipt survives an unreadable document and stays separate from a success condition", async () => {
+  for (const event of ["invalid", "submit", "unconfirmed"]) {
+    const f = fixture();
+    const opened = await f.request("open", "s1", { url: "https://example.com/form" });
+    const send = f.chrome.debugger.sendCommand;
+    const observed = { event, ...(event === "invalid" ? { field: "Email", message: "Required" } : {}) };
+    f.chrome.debugger.sendCommand = async (target, method, params) => {
+      if (method === "Runtime.callFunctionOn") {
+        if (params.functionDeclaration.includes("prepareInput"))
+          return { result: { value: { x: 5, y: 5, form: true } } };
+        if (params.functionDeclaration.includes("watchForm")) return { result: { objectId: "witness" } };
+        if (params.objectId === "witness") {
+          if (event === "unconfirmed") throw Error("Document replaced");
+          return { result: { value: observed } };
+        }
+      }
+      return send(target, method, params);
+    };
+    const response = await f.request("act", "s1", {
+      observation_id: opened.result.observation.observation_id,
+      action: { type: "click", element_ref: "e1" },
+      observe_after: false,
+    });
+    assert.equal(response.result.input_dispatched, true);
+    assert.deepEqual(response.result.form, observed);
+    assert.equal(response.result.effect_verified, null);
+  }
+});
+
+function api(f, method, params = {}, page_id, session = "s1") {
+  return f.request("api", session, { method, params, page_id });
+}
+
+test("SDK navigation skips snapshots and page.close releases only its current page", async () => {
+  const f = fixture();
+  const { result: main } = await api(f, "open", { url: "https://a.example/", observe_after: false });
+  assert.ok(main.id);
+  assert.equal(main.observation, undefined);
+  assert.deepEqual(
+    f.calls.map(([method]) => method),
+    ["create"],
+  );
+  assert.equal(
+    (await f.request("open", "s1", { url: "https://x.example/", observe_after: false })).error.code,
+    "invalid_params",
+  );
+  const { result: child } = await api(f, "new_page");
+  assert.notEqual(main.id, child.id);
+  assert.equal((await api(f, "info", {}, child.id)).result.url, "about:blank");
+  const dest = "https://child.example/";
+  assert.equal((await api(f, "open", { url: dest }, child.id)).result.id, child.id);
+  assert.equal((await f.request("state")).result.url, main.url);
+  assert.equal((await api(f, "info", {}, child.id)).result.url, dest);
+  assert.equal(f.bridge.sessionCount, 1);
+  assert.deepEqual([...f.bridge.sessionIds], ["s1"]);
+  assert.deepEqual(
+    (await api(f, "pages")).result.pages.map((p) => [p.id, p.main]),
+    [
+      [main.id, true],
+      [child.id, false],
+    ],
+  );
+  assert.equal((await api(f, "info", {}, child.id, "s2")).error.code, "page_closed");
+  assert.equal((await api(f, "close", {}, child.id, "s2")).error.code, "page_closed");
+  assert.equal((await api(f, "close")).result.closed, true);
+  assert.deepEqual(f.removed, [2]);
+  assert.equal((await api(f, "info")).error.code, "task_tab_missing");
+  assert.equal((await api(f, "info", {}, child.id)).result.url, dest);
+  const replacement = (await f.request("open", "s1", { url: main.url })).result;
+  assert.ok(replacement.observation.observation_id);
+  assert.equal((await api(f, "open", { url: dest }, main.id)).error.code, "page_closed");
+  assert.equal((await api(f, "info")).result.tab_id, replacement.tab_id);
+  await f.bridge.close("s1");
+  assert.deepEqual(f.removed.sort(), [2, 3, 4]);
+  assert.deepEqual([...f.tabs.keys()], [1]);
+});
+
+test("delayed child targets keep their original document and session, including after the parent closes", async () => {
+  const f = fixture();
+  const { result: main } = await api(f, "open", { url: "https://shop.example/" });
+  const url = "https://shop.example/invoice";
+  f.tabs.set(44, { id: 44, title: "POST result", url });
+  f.chrome.webNavigation.onCreatedNavigationTarget.emit({ sourceTabId: 1, tabId: 55, url });
+  f.chrome.webNavigation.onCreatedNavigationTarget.emit({ sourceTabId: main.tab_id, tabId: 44, url });
+  const pages = (await api(f, "pages")).result.pages;
+  assert.equal(pages.length, 2);
+  const child = pages[1];
+  assert.equal(child.opener_id, main.id);
+  assert.equal(child.title, "POST result");
+  await f.chrome.tabs.remove(main.tab_id);
+  const out = await api(f, "evaluate", { expression: "document.title" }, child.id);
+  assert.equal(out.status, "executed");
+  assert.equal(f.calls.find(([method]) => method === "Runtime.evaluate")[1].tabId, 44);
+  assert.equal(f.calls.filter(([method]) => method === "update").length, 0);
+  await f.request("close");
+  assert.deepEqual(f.removed, [main.tab_id, 44]);
+  assert.deepEqual([...f.bridge.tabs.ownedTabs], []);
+});
+
+test("popup subscriptions survive separate calls and are forgotten on detach and close", async () => {
+  const f = fixture();
+  await api(f, "open", { url: "https://a.example/" });
+  const {
+    result: { id },
+  } = await api(f, "new_page", { url: "https://b.example/" });
+  const target = { tabId: 3 };
+  const name = "Page.javascriptDialogOpening";
+  const watch = (await api(f, "subscribe", { name }, id)).result;
+  f.chrome.debugger.onEvent.emit(target, name, { type: "alert", message: "Ready" });
+  assert.equal((await api(f, "info", {}, id)).result.dialog.message, "Ready");
+  assert.equal((await api(f, "events", watch, id)).result.events[0].message, "Ready");
+  f.chrome.debugger.onDetach.emit(target, "canceled_by_user");
+  assert.equal((await api(f, "events", watch, id)).error.code, "subscription_closed");
+  assert.equal((await api(f, "info", {}, id)).result.attached, false);
+  assert.equal(f.calls.filter(([method]) => method === "attach").length, 1);
+  const second = (await api(f, "subscribe", { name }, id)).result;
+  assert.notEqual(second.subscription_id, watch.subscription_id);
+  f.chrome.debugger.onEvent.emit(target, name, { type: "alert", message: "Again" });
+  assert.equal((await api(f, "close", {}, id)).result.closed, true);
+  assert.equal((await api(f, "reset")).result.unread_events_discarded, 0);
+  assert.equal((await api(f, "events", second, id)).error.code, "page_closed");
+  assert.deepEqual(f.removed, [3]);
+});
+
+test("closing a session retires pending creation and all its pages, without closing a second session", async () => {
+  const f = fixture();
+  await api(f, "open", { url: "https://a.example/" });
+  await api(f, "open", { url: "https://b.example/" }, undefined, "s2");
+  const create = f.chrome.tabs.create;
+  let release, notify;
+  const started = new Promise((resolve) => {
+    notify = resolve;
+  });
+  f.chrome.tabs.create = async (p) => {
+    notify();
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+    return create(p);
+  };
+  const pending = api(f, "new_page", { url: "https://late.example/" });
+  await started;
+  const closing = f.bridge.close("s1");
+  release();
+  await closing;
+  assert.equal((await pending).status, "outcome_unknown");
+  assert.deepEqual([...f.tabs.keys()], [1, 3]);
+  assert.deepEqual([...f.bridge.sessionIds], ["s2"]);
+});
+
+test("scoped observations share a unique DOM handle across text, AX and pointer discovery", async () => {
+  const f = fixture();
+  await api(f, "open", { url: "https://a.example/" });
+  const send = f.chrome.debugger.sendCommand;
+  const scopes = [];
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.objectGroup?.startsWith("abridge-scope-")) {
+      const node = { isConnected: true, innerText: "Pay" };
+      const value = runInNewContext(params.expression, {
+        document: {
+          querySelectorAll: (selector) =>
+            selector === "#checkout" ? [node] : selector === ".row" ? [node, node] : [],
+        },
+      });
+      return { result: typeof value === "number" ? { value } : { objectId: "scope" } };
+    }
+    if (method === "DOM.describeNode" && params.objectId === "scope") return { node: { backendNodeId: 899 } };
+    if (method === "Accessibility.getPartialAXTree") {
+      const panel = { nodeId: "panel", backendDOMNodeId: 900, childIds: ["pay"] };
+      if (params.backendNodeId === 900)
+        return {
+          nodes: [
+            panel,
+            { nodeId: "pay", backendDOMNodeId: 901, role: { value: "button" }, name: { value: "Pay" } },
+          ],
+        };
+      scopes.push(params.objectId);
+      return {
+        nodes: [
+          { nodeId: "ancestor", childIds: ["selected", "outside"] },
+          { nodeId: "selected", backendDOMNodeId: 899, childIds: ["panel"] },
+          panel,
+          { nodeId: "outside", backendDOMNodeId: 999, role: { value: "button" }, name: { value: "Outside" } },
+        ],
+      };
+    }
+    if (method === "Runtime.callFunctionOn" && params.objectId === "scope") {
+      scopes.push(params.objectId);
+      if (!params.returnByValue) return { result: {} };
+      const read = runInNewContext("(" + params.functionDeclaration + ")", {
+        document: { baseURI: "https://a.example/" },
+      });
+      return { result: { value: read.call({ isConnected: true, innerText: "Pay" }) } };
+    }
+    return send(target, method, params);
+  };
+  for (const [selector, code] of [
+    [".row", "target_not_unique"],
+    [".gone", "target_missing"],
+  ])
+    assert.equal((await api(f, "observe", { selector })).error.code, code);
+  const obs = (await f.request("observe", "s1", { selector: "#checkout" })).result;
+  assert.equal(obs.text, "Pay");
+  assert.deepEqual(
+    obs.elements.map((item) => item.name),
+    ["Pay"],
+  );
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get("e1"), 901);
+  assert.deepEqual(scopes, ["scope", "scope", "scope"]);
+  assert.equal(
+    f.calls.some(([method]) => method === "Accessibility.getFullAXTree"),
+    false,
+  );
+  assert.equal(
+    f.calls.filter(
+      ([m, , p]) => m === "Runtime.releaseObjectGroup" && p.objectGroup.startsWith("abridge-scope-"),
+    ).length,
+    3,
+  );
+});
+
+test("screenshots use a document clip or one selector without a new observation", async () => {
+  const f = fixture();
+  const {
+    result: { observation },
+  } = await f.request("open", "s1", { url: "https://a.example/" });
+  const clip = { x: 14, y: 127, width: 320, height: 140 };
+  const before = f.calls.length;
+  assert.equal((await api(f, "screenshot", { selector: "#chart", clip })).error.code, "invalid_params");
+  assert.equal((await api(f, "screenshot", { clip })).result.image_base64, "YWJj");
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.objectGroup?.startsWith("abridge-scope-"))
+      return { result: { objectId: "chart" } };
+    if (method === "Runtime.callFunctionOn" && params.objectId === "chart") {
+      const locate = runInNewContext("(" + params.functionDeclaration + ")", { scrollX: 4, scrollY: 107 });
+      return {
+        result: {
+          value: locate.call({
+            isConnected: true,
+            getBoundingClientRect: () => ({ left: 10, top: 20, width: 320, height: 140 }),
+          }),
+        },
+      };
+    }
+    return send(target, method, params);
+  };
+  assert.equal((await api(f, "screenshot", { selector: "#chart" })).result.mime_type, "image/png");
+  const calls = f.calls.slice(before);
+  const clips = calls.filter(([method]) => method === "Page.captureScreenshot").map(([, , p]) => p.clip);
+  assert.deepEqual(clips, [
+    { ...clip, scale: 1 },
+    { ...clip, scale: 1 },
+  ]);
+  assert.equal(
+    calls.some(([method]) => method === "Accessibility.getFullAXTree"),
+    false,
+  );
+  assert.equal((await api(f, "info")).result.observation_id, observation.observation_id);
+});
+
+test("cancelling an in-flight child script stops only that page, even if the renderer never replies", async () => {
+  const f = fixture();
+  await api(f, "open", { url: "https://parent.example/" });
+  const child = (await api(f, "new_page", { url: "https://child.example/" })).result;
+  const send = f.chrome.debugger.sendCommand;
+  const started = Promise.withResolvers();
+  let submissions = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.expression === "blocked()") {
+      submissions++;
+      started.resolve();
+      return new Promise(() => {});
+    }
+    return send(target, method, params);
+  };
+  const operationId = "cancel-child";
+  const pending = f.bridge.dispatch({
+    id: operationId,
+    session_id: "s1",
+    method: "api",
+    params: { method: "evaluate", page_id: child.id, params: { expression: "blocked()" } },
+  });
+  await started.promise;
+  await f.bridge.cancel("s2", operationId);
+  assert.deepEqual(f.removed, []);
+  await f.bridge.cancel("s1", operationId);
+  const out = await pending;
+  assert.equal(out.status, "outcome_unknown");
+  assert.equal(submissions, 1);
+  assert.deepEqual(f.removed, [3]);
+  assert.equal((await f.request("state")).result.url, "https://parent.example/");
+  await f.request("close");
+});
+
+test("only truncated direct navigation previews suggest one available main scope", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  let uncovered = true;
+  let barrier;
+  let mode = "unique";
+  let linkCount = 48;
+  let navigation;
+  const main = {
+    localName: "main",
+    checkVisibility: () => uncovered,
+    closest: () => barrier,
+    contains: () => false,
+  };
+  const secondMain = { ...main };
+  const dialog = { checkVisibility: () => true, matches: () => true };
+  const document = {
+    URL: "https://example.com/",
+    baseURI: "https://example.com/",
+    querySelectorAll: (selector) => (selector === "main" ? [main] : []),
+    body: {
+      innerText: "Short navigation and content",
+      querySelectorAll(selector) {
+        if (selector === 'main,[role="main"]') return mode === "multiple" ? [main, secondMain] : [main];
+        if (selector.startsWith("dialog:modal")) return mode === "modal" ? [dialog] : [];
+        return [];
+      },
+    },
+  };
+  main.ownerDocument = document;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: Array.from({ length: linkCount }, (_, index) => ({
+          backendDOMNodeId: index + 1,
+          role: { value: "link" },
+          name: { value: "Navigation link " + index },
+        })),
+      };
+    if (method === "Runtime.evaluate" && params.expression.includes("capturePageEvidence")) {
+      const value = runInNewContext(params.expression, {
+        document,
+        CSS: { escape: String },
+        performance: {
+          getEntriesByType: (type) => (type === "navigation" && navigation ? [navigation] : []),
+        },
+      });
+      return { result: { value } };
+    }
+    return send(target, method, params);
+  };
+  const open = async () =>
+    (await f.request("open", "s1", { url: "https://example.com/" })).result.observation;
+  const hinted = await open();
+  assert.equal(hinted.text, "Short navigation and content");
+  assert.equal(hinted.text_truncated, false);
+  assert.equal(hinted.elements_total, 48);
+  assert.equal(hinted.next_element_offset, hinted.elements_returned);
+  assert.match(hinted.next_step, /browser_observe with selector="main"/);
+  assert.ok(JSON.stringify(hinted).length <= 3200);
+  const plain = (await f.request("observe", "s1")).result;
+  assert.doesNotMatch(plain.next_step, /For the main content/);
+  for (const unavailable of ["multiple", "modal", "aria-hidden", "inert", "hidden"]) {
+    mode = unavailable;
+    barrier = ["inert", "aria-hidden"].includes(unavailable) ? main : null;
+    uncovered = unavailable !== "hidden";
+    const blocked = await open();
+    assert.equal(blocked.text, hinted.text);
+    assert.equal(blocked.next_element_offset, hinted.next_element_offset);
+    assert.deepEqual(blocked.elements, hinted.elements);
+    assert.doesNotMatch(blocked.next_step, /For the main content/);
+  }
+  uncovered = true;
+  mode = "unique";
+  linkCount = 2;
+  const complete = await open();
+  assert.equal(complete.next_element_offset, undefined);
+  assert.equal(complete.next_step, undefined);
+
+  linkCount = 48;
+  document.URL = "https://example.com/#details";
+  navigation = { name: "https://example.com/", responseStatus: 404 };
+  const error = await f.request("open", "s1", { url: document.URL });
+  assert.equal(error.result.navigation_state, "ready");
+  const errorPage = error.result.observation;
+  assert.equal(errorPage.document_http_status, 404);
+  assert.equal(errorPage.text, hinted.text);
+  assert.equal(errorPage.next_element_offset, hinted.next_element_offset);
+  assert.deepEqual(errorPage.elements, hinted.elements);
+  assert.match(errorPage.next_step, /element_offset=next_element_offset/);
+  assert.doesNotMatch(errorPage.next_step, /selector="main"/);
+  assert.ok(JSON.stringify(errorPage).length <= 3200);
+
+  navigation.responseStatus = 410;
+  const changed = (await f.request("open", "s1", { url: document.URL })).result.observation;
+  assert.equal(changed.document_http_status, 410);
+  assert.equal(changed.unchanged, false);
+  assert.equal((await f.request("observe", "s1")).result.document_http_status, undefined);
+
+  document.URL = "https://example.com/";
+  navigation = { name: "https://example.com/?old-route=1", responseStatus: 503 };
+  const previousRoute = await open();
+  assert.equal(previousRoute.document_http_status, undefined);
+  assert.match(previousRoute.next_step, /browser_observe with selector="main"/);
+
+  document.URL = "https://example.com/?stale-renderer=1";
+  navigation = { name: document.URL, responseStatus: 503 };
+  assert.equal((await open()).document_http_status, undefined);
+
+  document.URL = "https://example.com/";
+  navigation = { name: "https://example.com/", responseStatus: 200 };
+  const ok = await open();
+  assert.equal(ok.document_http_status, undefined);
+  assert.match(ok.next_step, /browser_observe with selector="main"/);
+});
+
+test("scoped observation pagination tells the caller to reuse its selector", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  const links = Array.from({ length: 90 }, (_, index) => ({
+    nodeId: "link-" + index,
+    backendDOMNodeId: index + 500,
+    role: { value: "link" },
+    name: { value: "Local link " + index },
+  }));
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.objectGroup?.startsWith("abridge-scope-"))
+      return { result: { objectId: "main" } };
+    if (method === "DOM.describeNode" && params.objectId === "main") return { node: { backendNodeId: 499 } };
+    if (method === "Accessibility.getPartialAXTree")
+      return {
+        nodes: [
+          { nodeId: "main", backendDOMNodeId: 499, childIds: links.map((link) => link.nodeId) },
+          ...links,
+        ],
+      };
+    if (method === "Runtime.callFunctionOn" && params.objectId === "main")
+      return { result: params.returnByValue ? { value: { text: "Main content" } } : {} };
+    return send(target, method, params);
+  };
+  const { result } = await f.request("observe", "s1", { selector: "main" });
+  assert.equal(result.elements_total, 90);
+  assert.equal(result.next_element_offset, result.elements_returned);
+  assert.match(result.next_step, /same selector and query and element_offset=next_element_offset/);
 });

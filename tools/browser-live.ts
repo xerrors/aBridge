@@ -69,6 +69,21 @@ try {
  const multi=await call('observe',{query:['Orchid','Violet']});assert.match(multi.text,/Orchid alpha marker/);assert.match(multi.text,/Violet beta marker/);assert.equal(multi.elements.filter(e=>e.name.includes('Orchid Violet')).length,1);assert.equal(multi.elements.find(e=>e.name.includes('Violet destination')).target,'_blank');const absent=await call('observe',{query:['not-a-real-match']});assert.equal(absent.elements.length,0);assert.doesNotMatch(absent.text,/Orchid alpha marker/);console.log('PASS multi-query OR, deduplication, no match, link target');
  const labelled=await call('observe',{query:'点赞'});assert.ok(labelled.elements.some(e=>e.name.includes('点赞')));console.log('PASS title-labelled generic control observation');
  const held=await runtime.run('live',"await page.locator('#like').click({hold_ms:250});await page.sleep(20);return await page.evaluate(()=>window.hold);",call,new AbortController().signal);assert.equal(held.value.trusted,true);assert.ok(held.value.ms>=230);console.log('PASS native trusted long press and explicit sleep');
+ const run=async code=> (await runtime.run('live',code,call,new AbortController().signal));
+ await run("globalThis.prices=async target=>(await sdk.extractTable(target,{selector:'#table'})).rows.map(row=>Number(row.Price));");
+ const sample=await run("const result=await sdk.inspect(page,{selector:'#table',include:['text','ax']});display(await page.screenshot({selector:'#table'}));return {prices:await prices(page),sample:result.items[0].text,local:result.observation.text,controls:result.observation.elements.map(e=>e.name)};");
+ assert.deepEqual(sample.value.prices,[12,15]);assert.match(sample.value.sample,/Apple/);assert.match(sample.value.local,/Apple/);assert.doesNotMatch(sample.value.local,/Orchid/);assert.ok(sample.value.controls.includes("Apple"));assert.ok(!sample.value.controls.includes("Save"));assert.ok(sample.images[0].image_base64.length>100);
+ console.log('PASS persistent helper, local AX, table projection and screenshot');
+ const dom=await run("const {root}=await page.cdp.send('DOM.getDocument',{depth:0});return await page.cdp.send('DOM.querySelector',{nodeId:root.nodeId,selector:'#table'});");
+ assert.ok(dom.value.nodeId>0);
+ await run("globalThis.watch=await page.network.watch({url:'*/state'});await page.evaluate(async()=>{await fetch('/state')});");
+ const events=await run("const data=await watch.read();await watch.close();return data;");
+ assert.equal(events.value.events[0]?.status,200,JSON.stringify(events));console.log('PASS CDP query and network watch across calls');
+ const child=await run("globalThis.child=await browser.newPage((await page.info()).url);return (await browser.pages()).length;");
+ assert.equal(child.value,2);const childData=await run("const values=await prices(child);await child.close();return {values,count:(await browser.pages()).length};");
+ assert.deepEqual(childData.value,{values:[12,15],count:1});console.log('PASS child page and main page isolation');
+ const nav=await run("const receipt=await page.goto((await page.info()).url);return {snapshot:'observation_id' in receipt,prices:await prices(page)};");
+ assert.deepEqual(nav.value,{snapshot:false,prices:[12,15]});console.log('PASS navigation without a full observation');
  await bridge.stop();await runtime.closeAll();clearInterval(keepAlive);console.log('ALL LIVE TASKS PASSED');
 }catch(error){await bridge.stop();await runtime.closeAll();clearInterval(keepAlive);console.log('LIVE FAILURE '+error.stack);throw error}
 `;
@@ -87,7 +102,7 @@ try {
     child.stdin.end(script);
   });
   process.exitCode = status;
-  if (!status && taskSpaceId !== undefined) {
+  if (taskSpaceId !== undefined) {
     await new Promise<void>((resolve, reject) => {
       const cleanup = spawn("ego-browser", ["nodejs"], { stdio: ["pipe", "inherit", "inherit"] });
       cleanup.on("error", reject);

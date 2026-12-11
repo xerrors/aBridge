@@ -1,11 +1,13 @@
 /** Owns task tabs, debugger connections and cleanup across asynchronous browser events. */
+import { BrowserCdp } from "./cdp.js";
 import type { OperationError } from "@abridge/protocol";
 import { fail, errorDetails } from "./types.js";
 interface AXValue {
   sources?: { attribute?: string; superseded?: boolean; value?: { value?: unknown } }[];
   value?: unknown;
 }
-interface AXNode {
+export interface AXNode {
+  childIds?: string[];
   nodeId?: string;
   parentId?: string;
   ignored?: boolean;
@@ -17,6 +19,7 @@ interface AXNode {
   properties?: { name: string; value?: AXValue }[];
 }
 export interface CdpResults {
+  "Accessibility.getPartialAXTree": { nodes?: AXNode[] };
   "Accessibility.getFullAXTree": { nodes?: AXNode[] };
   "Runtime.getProperties": { result?: { name: string; value?: { value?: unknown; objectId?: string } }[] };
   "Runtime.evaluate": {
@@ -35,6 +38,8 @@ export interface CdpResults {
   "Page.captureScreenshot": { data?: unknown };
   "Page.enable": object;
   "Runtime.enable": object;
+  // Sent only while attaching an owned task tab. Not a page.cdp command.
+  "Emulation.setFocusEmulationEnabled": object;
   "Runtime.releaseObjectGroup": object;
 }
 interface Observation {
@@ -49,6 +54,7 @@ interface AttachAttempt {
   cleanup?: Promise<void>;
 }
 interface OpenedTab {
+  id: string;
   tab_id: number;
   url_omitted?: boolean;
   title?: string;
@@ -75,12 +81,18 @@ export interface TaskTab {
   capturingTabs?: boolean;
   childUrlDeadline?: number;
   invalidatedObservation?: { id: string; reason: string };
+  // The main page keeps its session key. Other pages get an internal key of their own.
   id: string;
+  sessionId: string;
+  pageId: string;
+  openerId?: string;
+  blank?: boolean;
   tabId: number | null;
   observation: Observation | null;
   attached: boolean;
   revision: number;
   busy: boolean;
+  lastOperationId?: string;
   snapshot?: {
     id: string;
     format: string;
@@ -98,6 +110,7 @@ export interface TaskTab {
   closing?: Promise<void>;
   attachAttempt?: AttachAttempt | null;
   waitCancel?: (() => void) | null;
+  pendingCommands: Set<(error: Error) => void>;
 }
 export async function readBudget<T>(operation: () => Promise<T>, deadline?: number): Promise<T> {
   if (deadline === undefined) return operation();
@@ -147,6 +160,7 @@ export function uncertainOutcome(caught: unknown) {
 }
 export class TaskTabs {
   readonly chrome: typeof chrome;
+  readonly cdp: BrowserCdp;
   readonly navigationTimeout: number;
   private readonly taskRecords = new Map<string, TaskTab>();
   private generation = 0;
@@ -155,7 +169,7 @@ export class TaskTabs {
   private ownershipWrites = Promise.resolve();
   private readonly ownedTabIds = new Set<number>();
   private readonly closingTasks = new Map<string, TaskTab>();
-  private readonly pendingOpens = new Map<string, { cancelled: boolean }>();
+  private readonly pendingOpens = new Map<string, { sessionId: string; cancelled: boolean }>();
   private readonly removingTabs = new Map<number, Promise<void>>();
   private readonly contexts = new Map<number, Map<string, number>>();
   get tasks(): ReadonlyMap<string, TaskTab> {
@@ -175,6 +189,9 @@ export class TaskTabs {
     }: { navigationTimeout?: number; ownedTabs?: readonly number[] } = {},
   ) {
     this.chrome = chrome;
+    this.cdp = new BrowserCdp((page, method, params) =>
+      this.command(page, method, params, performance.now() + this.navigationTimeout),
+    );
     this.navigationTimeout = navigationTimeout;
     for (const tabId of ownedTabs) this.ownedTabIds.add(tabId);
     // The source navigation event also identifies target=_blank links with implicit noopener.
@@ -183,12 +200,24 @@ export class TaskTabs {
       typeof chrome.webNavigation.onCreatedNavigationTarget.addListener
     >[0] = ({ sourceTabId, tabId, url }) => {
       for (const session of this.taskRecords.values()) {
-        if (!session.capturingTabs || session.tabId !== sourceTabId) continue;
-        const entries = (session.openedTabs ??= []);
-        if (entries.length === 3 || entries.some((entry) => entry.tab_id === tabId)) return;
-        const entry: OpenedTab = { tab_id: tabId };
-        captureOpenedTab(entry, { url });
-        entries.push(entry);
+        if (session.tabId !== sourceTabId) continue;
+        // Chrome supplies the source even for noopener. A delayed popup belongs to the
+        // task but is not attributed to an input that has already returned.
+        if (this.ownedTabIds.has(tabId)) return;
+        const child = this.reserve(session.sessionId, this.childKey());
+        child.tabId = tabId;
+        child.openerId = session.pageId;
+        child.busy = false;
+        this.ownedTabIds.add(tabId);
+        void this.persistOwnership().catch(() => this.close(child.id, child).catch(() => {}));
+        if (session.capturingTabs) {
+          const entries = (session.openedTabs ??= []);
+          if (entries.length >= 3) return;
+          const entry: OpenedTab = { id: child.pageId, tab_id: tabId };
+          captureOpenedTab(entry, { url });
+          entries.push(entry);
+        }
+        return;
       }
     };
     targetCreated?.addListener(onTargetCreated);
@@ -225,31 +254,37 @@ export class TaskTabs {
       for (const session of this.taskRecords.values())
         if (session.openedTabs)
           session.openedTabs = session.openedTabs.filter((entry) => entry.tab_id !== id);
+      this.cdp.forget(id);
       this.contexts.delete(id);
       this.ownedTabIds.delete(id);
       void this.persistOwnership().catch(() => {});
       for (const [key, session] of this.taskRecords)
         if (session.tabId === id) {
           this.taskRecords.delete(key);
-          session.waitCancel?.();
+          this.interrupt(session, fail("session_closed", "任务页已关闭"));
         }
     };
     chrome.tabs.onRemoved.addListener(onRemoved);
     this.releaseListeners.push(() => chrome.tabs.onRemoved.removeListener(onRemoved));
     const onDetach: Parameters<typeof chrome.debugger.onDetach.addListener>[0] = (source) => {
-      if (source.tabId !== undefined) this.contexts.delete(source.tabId);
+      if (source.tabId !== undefined) {
+        this.cdp.forget(source.tabId);
+        this.contexts.delete(source.tabId);
+      }
       for (const session of this.taskRecords.values())
         if (source.tabId === session.tabId!) {
           session.attached = false;
+          delete session.dialog;
           session.observation = null;
           session.revision++;
-          session.waitCancel?.();
+          this.interrupt(session, fail("stale_observation", "调试连接已断开，请重新观察"));
         }
     };
     chrome.debugger.onDetach.addListener(onDetach);
     this.releaseListeners.push(() => chrome.debugger.onDetach.removeListener(onDetach));
     const onEvent: Parameters<typeof chrome.debugger.onEvent.addListener>[0] = (source, method, params) => {
       if (source.tabId === undefined || !this.ownedTabIds.has(source.tabId)) return;
+      this.cdp.event(source.tabId, method, params);
       const data = params as
         | {
             context?: { id?: number; auxData?: { frameId?: string; isDefault?: boolean } };
@@ -291,6 +326,65 @@ export class TaskTabs {
     chrome.debugger.onEvent?.addListener(onEvent);
     this.releaseListeners.push(() => chrome.debugger.onEvent?.removeListener(onEvent));
   }
+  private interrupt(page: TaskTab, error: Error) {
+    page.waitCancel?.();
+    for (const reject of page.pendingCommands) reject(error);
+  }
+  private reserve(sessionId: string, id: string): TaskTab {
+    const page: TaskTab = {
+      id,
+      sessionId,
+      pageId: "pg_" + crypto.randomUUID(),
+      tabId: null,
+      observation: null,
+      attached: false,
+      revision: 0,
+      busy: true,
+      pendingCommands: new Set(),
+    };
+    this.taskRecords.set(id, page);
+    return page;
+  }
+  private childKey() {
+    return "\0" + crypto.randomUUID();
+  }
+  pages(sessionId: string) {
+    return [...this.taskRecords.values()].filter((page) => page.sessionId === sessionId);
+  }
+  page(sessionId: string, pageId?: string) {
+    if (pageId === undefined) return this.taskRecords.get(sessionId);
+    const page = this.pages(sessionId).find((item) => item.pageId === pageId);
+    if (!page) throw fail("page_closed", "该页面已关闭或不属于当前任务，请重新列出任务页");
+    return page;
+  }
+  newPage(
+    sessionId: string,
+    url: string | undefined,
+    isCancelled = () => false,
+    onExecutionStart: (page: TaskTab) => void = () => {},
+  ) {
+    return this.open(
+      this.childKey(),
+      url === undefined ? "about:blank" : webURL(url),
+      isCancelled,
+      onExecutionStart,
+      async (page, cancelled) => {
+        if (url !== undefined) {
+          try {
+            await this.waitReady(page);
+          } catch (error) {
+            const code = errorDetails(error).code;
+            if (code !== "navigation_pending")
+              throw await this.uncertainFailure(page, error, code === "invalid_url");
+          }
+        }
+        if (cancelled() || this.taskRecords.get(page.id) !== page)
+          throw await this.uncertainFailure(page, fail("session_closed", "创建页面期间任务已结束"));
+        return { id: page.pageId };
+      },
+      sessionId,
+    );
+  }
   private async persistOwnership() {
     if (!this.chrome.storage?.session) return;
     const ids = [...this.ownedTabIds];
@@ -299,20 +393,47 @@ export class TaskTabs {
       .then(() => this.chrome.storage.session.set({ owned_task_tabs: ids }));
     await this.ownershipWrites;
   }
-  async command<M extends keyof CdpResults>(
+  command<M extends keyof CdpResults>(
     session: TaskTab,
     method: M,
+    params?: Record<string, unknown>,
+    deadline?: number,
+    onSubmit?: () => void,
+  ): Promise<CdpResults[M]>;
+  command(
+    session: TaskTab,
+    method: string,
+    params: Record<string, unknown>,
+    deadline?: number,
+  ): Promise<object | undefined>;
+  async command(
+    session: TaskTab,
+    method: string,
     params: Record<string, unknown> = {},
     deadline?: number,
     onSubmit?: () => void,
-  ): Promise<CdpResults[M]> {
+  ): Promise<object | undefined> {
     if (this.taskRecords.get(session.id) !== session) throw fail("session_closed", "任务已结束");
-    const result = await readBudget(() => {
-      onSubmit?.();
-      return this.chrome.debugger.sendCommand({ tabId: session.tabId! }, method, params);
-    }, deadline);
+    // A renderer blocked in synchronous JS may never return a command receipt.
+    // Reject only this page's outstanding work when it closes or detaches.
+    let interrupt: ((error: Error) => void) | undefined;
+    let result: object | undefined;
+    try {
+      result = await readBudget(
+        () =>
+          new Promise<object | undefined>((resolve, reject) => {
+            interrupt = reject;
+            session.pendingCommands.add(reject);
+            onSubmit?.();
+            this.chrome.debugger.sendCommand({ tabId: session.tabId! }, method, params).then(resolve, reject);
+          }),
+        deadline,
+      );
+    } finally {
+      if (interrupt) session.pendingCommands.delete(interrupt);
+    }
     if (this.taskRecords.get(session.id) !== session) throw fail("session_closed", "任务已结束");
-    return result as CdpResults[M];
+    return result;
   }
   async valid(session: TaskTab, deadline?: number) {
     if (!session || this.taskRecords.get(session.id) !== session) throw missingTaskTab();
@@ -325,7 +446,7 @@ export class TaskTabs {
     }
     if (this.taskRecords.get(session.id) !== session) throw fail("session_closed", "任务已结束");
     if (session.denied) throw fail("invalid_url", "任务重定向到了禁止访问的页面");
-    webURL(tab.url);
+    if (!session.blank || tab.url !== "about:blank") webURL(tab.url);
     return tab;
   }
   private cleanupAttach(session: TaskTab, attempt: AttachAttempt) {
@@ -350,6 +471,45 @@ export class TaskTabs {
         if (session.attachAttempt === attempt) session.attachAttempt = null;
       });
     return attempt.cleanup;
+  }
+  private focusCommandMissing(caught: unknown): boolean {
+    const details = errorDetails(caught);
+    // Timeout, cancellation and a dropped debugger session still fail this attach.
+    if (
+      details.code === "observation_timeout" ||
+      details.code === "session_closed" ||
+      details.code === "operation_cancelled" ||
+      details.code === "stale_observation"
+    )
+      return false;
+    let protocolCode: number | undefined;
+    let message = details.message;
+    if (caught && typeof caught === "object") {
+      const raw = caught as { code?: unknown; message?: unknown };
+      if (typeof raw.code === "number") protocolCode = raw.code;
+      if (typeof raw.message === "string") message = raw.message;
+    }
+    if (message.startsWith("{")) {
+      try {
+        const body = JSON.parse(message) as { code?: unknown; message?: unknown };
+        if (typeof body.code === "number") protocolCode = body.code;
+        if (typeof body.message === "string") message = body.message;
+      } catch {
+        // The debugger returned a sentence rather than a JSON error.
+      }
+    }
+    // -32601 is the JSON-RPC code for "Method not found".
+    if (protocolCode === -32601) return true;
+    return /wasn't found|\bmethod not found\b|\bnot supported\b|\bunsupported\b/i.test(message);
+  }
+  private async enableTaskPageFocus(session: TaskTab, deadline?: number): Promise<void> {
+    // The task tab stays inactive. This only changes the visibility and focus
+    // that this debugged page reports to its own scripts.
+    try {
+      await this.command(session, "Emulation.setFocusEmulationEnabled", { enabled: true }, deadline);
+    } catch (caught) {
+      if (!this.focusCommandMissing(caught)) throw caught;
+    }
   }
   async attach(session: TaskTab, deadline?: number): Promise<void> {
     if (session.attached) return;
@@ -376,6 +536,7 @@ export class TaskTabs {
         throw fail("session_closed", "连接调试器期间任务已结束");
       await this.command(session, "Page.enable", {}, deadline);
       await this.command(session, "Runtime.enable", {}, deadline);
+      await this.enableTaskPageFocus(session, deadline);
       session.attached = true;
       if (session.attachAttempt === attempt) session.attachAttempt = null;
     } catch (caught) {
@@ -443,14 +604,15 @@ export class TaskTabs {
     id: string,
     url: string,
     isCancelled: () => boolean,
-    onExecutionStart: () => void,
+    onExecutionStart: (page: TaskTab) => void,
     run: (session: TaskTab, cancelled: () => boolean) => Promise<T>,
+    sessionId = this.taskRecords.get(id)?.sessionId ?? id,
   ): Promise<T> {
     if (this.disposed) throw fail("session_closed", "浏览器运行时已关闭");
     const generation = this.generation;
     if (this.taskRecords.get(id)?.busy || this.pendingOpens.has(id))
       throw fail("session_busy", "同一会话操作仍在进行");
-    const opening = { cancelled: false };
+    const opening = { sessionId, cancelled: false };
     this.pendingOpens.set(id, opening);
     const cancelled = () => opening.cancelled || isCancelled();
     try {
@@ -467,8 +629,7 @@ export class TaskTabs {
       }
       if (generation !== this.generation || cancelled()) throw fail("session_closed", "任务已停止");
       if (this.taskRecords.get(id)?.busy) throw fail("session_busy", "同一会话操作仍在进行");
-      onExecutionStart();
-      const session = await this.navigate(id, url, cancelled);
+      const session = await this.navigate(sessionId, id, url, cancelled, onExecutionStart);
       try {
         return await run(session, cancelled);
       } finally {
@@ -478,15 +639,22 @@ export class TaskTabs {
       if (this.pendingOpens.get(id) === opening) this.pendingOpens.delete(id);
     }
   }
-  private async navigate(id: string, url: string, isCancelled: () => boolean): Promise<TaskTab> {
+  private async navigate(
+    sessionId: string,
+    id: string,
+    url: string,
+    isCancelled: () => boolean,
+    onExecutionStart: (page: TaskTab) => void,
+  ): Promise<TaskTab> {
     const generation = this.generation;
     let session = this.taskRecords.get(id);
     if (!session) {
       // Reserve before the await so simultaneous opens cannot create two tabs.
-      session = { id, tabId: null, observation: null, attached: false, revision: 0, busy: true };
-      this.taskRecords.set(id, session);
+      session = this.reserve(sessionId, id);
+      session.blank = url === "about:blank";
       try {
         const reserved = session;
+        onExecutionStart(session);
         session.creation = this.chrome.tabs.create({ url, active: false }).then((tab) => {
           if (tab.id === undefined) throw fail("invalid_tab", "浏览器未返回任务标签标识");
           reserved.tabId = tab.id;
@@ -519,11 +687,18 @@ export class TaskTabs {
       }
     } else {
       session.busy = true;
+      if (session.observation)
+        session.invalidatedObservation = {
+          id: session.observation.id,
+          reason: "页面已开始导航",
+        };
       session.observation = null;
       session.revision++;
       session.denied = false;
+      session.blank = false;
       session.openedTabs = undefined;
       try {
+        onExecutionStart(session);
         await this.chrome.tabs.update(session.tabId!, { url });
         if (isCancelled()) throw fail("operation_cancelled", "导航期间任务已取消；不要重放");
       } catch (caught) {
@@ -541,6 +716,8 @@ export class TaskTabs {
     if (session.tabId === null) return undefined;
     try {
       const tab = await readBudget(() => this.chrome.tabs.get(session.tabId!), deadline);
+      if (this.taskRecords.get(session.id) !== session || session.denied) return undefined;
+      if (tab.url !== "about:blank") webURL(tab.url);
       return { url: tab.url?.slice(0, 2000), title: tab.title?.slice(0, 200) };
     } catch {
       return undefined;
@@ -598,16 +775,24 @@ export class TaskTabs {
   }
   close(id: string, expected?: TaskTab): Promise<void> {
     if (!expected) {
-      const opening = this.pendingOpens.get(id);
-      if (opening) opening.cancelled = true;
+      for (const opening of this.pendingOpens.values())
+        if (opening.sessionId === id) opening.cancelled = true;
+      const all = [
+        ...this.pages(id),
+        ...[...this.closingTasks.values()].filter((page) => page.sessionId === id),
+      ];
+      return Promise.allSettled(all.map((page) => this.close(page.id, page))).then((results) => {
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed) throw failed.reason;
+      });
     }
-    const session = expected ?? this.taskRecords.get(id) ?? this.closingTasks.get(id);
-    if (!session) return Promise.resolve();
+    const session = expected;
     if (session.closing) return session.closing;
-    if (expected && this.taskRecords.get(id) !== expected) return Promise.resolve();
+    if (this.taskRecords.get(id) !== expected) return Promise.resolve();
     this.taskRecords.delete(id);
+    if (session.tabId !== null) this.cdp.forget(session.tabId);
     session.observation = null;
-    session.waitCancel?.();
+    this.interrupt(session, fail("session_closed", "任务页已关闭"));
     this.closingTasks.set(id, session);
     session.closing = Promise.resolve()
       .then(async () => {

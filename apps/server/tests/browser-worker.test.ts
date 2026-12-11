@@ -211,14 +211,50 @@ test(
       ).length,
       1,
     );
-    const oversized = await tool<OperationResult>(
-      "browser_exec",
-      { session_id: a.id, code: `return await page.evaluate('"x".repeat(30000)');` },
-      true,
+    const beforeAction = await tool<OperationResult & { result: Observation }>("browser_observe", {
+      session_id: a.id,
+    });
+    const actionObservation = beforeAction.value.result;
+    const actionParameters = {
+      observation_id: actionObservation.observation_id,
+      action: {
+        type: "press",
+        key: "Escape",
+        element_ref: actionObservation.elements.find((item) => item.role === "textbox")!.element_ref,
+      },
+    };
+    const action = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      code: `await page.act(${JSON.stringify(actionParameters)});`,
+    });
+    assert.equal(action.value.status, "executed");
+    assert.equal(action.value.result.invalidated_observation_id, actionObservation.observation_id);
+
+    const fullPreview = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      code: "return await page.evaluate('\"x\".repeat(30000)');",
+    });
+    assert.equal(fullPreview.value.status, "executed");
+    assert.equal(fullPreview.value.result.value, null);
+    assert.equal(fullPreview.value.result.value_truncated, true);
+    assert.equal((fullPreview.value.result.value_preview as string).length, 24000);
+    const child = worker.incoming.findLast(
+      (frame) => frame.type === "dispatch" && frame.tool === "browser_evaluate",
     );
-    assert.equal(oversized.value.status, "failed");
-    assert.equal(oversized.value.error?.code, "result_too_large");
-    assert.equal((oversized.value.result.failed_step as JsonObject).status, "failed");
+    assert.ok(child);
+    const receipt = await tool<{ status: string; result_available?: boolean; result?: JsonObject }>(
+      "operation_status",
+      { operation_id: child.operation_id },
+    );
+    assert.equal(receipt.value.status, "executed");
+    assert.equal(receipt.value.result_available, false);
+    assert.equal(receipt.value.result, undefined);
+    const summary = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      code: "const data = await page.evaluate('\"x\".repeat(30000)'); return data.length;",
+    });
+    assert.equal(summary.value.status, "executed");
+    assert.equal(summary.value.result.value, 30000);
     assert.ok(worker.tabs.has(aTab));
 
     const blocked = await tool<OperationResult>("browser_exec", {

@@ -92,6 +92,9 @@ export function contentResponse(
   };
   if (object(copy) && object(copy.result)) {
     extract(copy.result);
+    if (Array.isArray(copy.result.images)) {
+      for (const image of copy.result.images) if (object(image)) extract(image);
+    }
     if (object(copy.result.observation)) extract(copy.result.observation);
     desktop ||=
       Array.isArray(copy.result.available_actions) ||
@@ -115,6 +118,13 @@ export function contentResponse(
   }
   return { content: [{ type: "text", text: JSON.stringify(copy) }, ...images] };
 }
+
+export const browserExecDescription = [
+  'help() lists calls. Example: help("page.read"). Run JavaScript through the browser SDK on the task tab. Return a result with return await page.info().',
+  "QuickJS globalThis survives calls and navigation. Save original rows with globalThis.raw = sdk.keep(rows). DOM and fetch run inside page.evaluate(fn, arg). Pass data as one JSON argument.",
+  "timeout_ms is the execution budget (default 20000, max 120000). Page evaluation inherits the remaining time and can set a shorter timeout.",
+  "wait_seconds limits this wait only. Use operation_status for pending work. Check failed_step or last_completed_step and inspect the page before repeating input.",
+].join(" ");
 
 /** Stateless HTTP requests get isolated MCP transport state; control sessions remain domain state. */
 export function createMcpServer(control: ControlService, agentConnection: AgentConnection): McpServer {
@@ -256,43 +266,43 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "browser_open",
-    "Navigate the current task tab using the existing Profile/login and return its observation. To visit a link whose URL was observed, navigate to that URL here. Do not reopen to wait for loading.",
+    "Navigate the main task tab and return a preview with usable refs. For more, use browser_observe with a query or element_offset. Wait for late content with browser_wait.",
     browserOpenSchema.safeExtend(base),
     (a, signal) => exec("browser_open", a, signal),
   );
   register(
     "browser_observe",
-    "Refresh the current task tab. query is one case-insensitive substring or an array matching any substring in scanned loaded text/controls; zero matches do not establish that the page has no content. Link target is the declared attribute. opened_tabs reports observed child tabs; use browser_open with the returned URL to navigate the task tab. References expire after 60s and actions/navigation. truncated means something was cut: text_truncated means the returned text excerpt was cut, and scan.text_limited means the page scan itself hit its cap.",
+    "Read text and controls in the current tab or selector. query matches any supplied substring in the scanned region. For more controls pass next_element_offset as element_offset. Refs expire after 60s or action/navigation. text_truncated covers the excerpt, scan.text_limited the scan. Access opened_tabs via browser.page(id).",
     browserObserveSchema.safeExtend(base),
     (a, signal) => exec("browser_observe", a, signal),
   );
   register(
     "browser_act",
-    "Click, fill, press, select, hover or scroll a reference from the current task page observation. Native pointer actions already scroll and check the target. Scroll changes DOM offsets and reports actual delta; it does not dispatch wheel events. A successful click is not navigation confirmation; links may open another tab, which is not automatically adopted. For a native long press use click with hold_ms (0-10000); omitted means a normal click. Waits 2000ms by default before the follow-up observation; configure wait_after_ms for the expected UI response time. Optionally pass verify with a browser_wait condition scoped to the expected row/variant. A verification timeout preserves the input receipt; read that container before another write. Continue from the returned observation. Observation errors never justify repeating an executed action.",
+    "Act on an observation ref. input_dispatched reports delivery. On a form, inspect form.event and verify a result outside the draft (e.g. a saved record). invalid identifies a rejected field. submit alone does not confirm acceptance. observe_after=false skips the preview.",
     browserActSchema.safeExtend(base),
     (a, signal) => exec("browser_act", a, signal),
   );
   register(
     "browser_read",
-    "Read current page text or loaded table rows, or page a saved snapshot without capturing again. Offsets count text characters or table rows. Read coverage and truncation before drawing conclusions.",
+    "Read text or loaded table rows within selector. Continue text or tables with snapshot_id and offset=next_offset. mode=fields reads live form values within a unique selector and preserves observation refs. Check coverage and truncated.",
     browserReadSchema.safeExtend(base),
     (a, signal) => exec("browser_read", a, signal),
   );
   register(
     "browser_wait",
-    "Wait for a selector or page text condition in the existing task tab. This is read-only; a timeout never justifies repeating an executed action.",
+    "Wait for a selector or text. With both, text must match inside that element. On timeout inspect the target before acting again.",
     browserWaitSchema.safeExtend(base),
     (a, signal) => exec("browser_wait", a, signal),
   );
   register(
     "browser_state",
-    "Read the current task tab's url, title, navigation_state, revision and any open JavaScript dialog, without scanning the page. It is safe to call while browser_exec is in progress. If an open dialog blocks the page, use session_close to end the session. It does not return text or elements, and it does not create or refresh an observation, so element references from an earlier browser_observe are unaffected. When observation_id is present, its expires_in tells you how many seconds the current references remain usable.",
+    "Read URL, title, navigation state, revision, dialog and remaining ref lifetime. Safe during browser_exec. Preserves current refs.",
     browserStateSchema.safeExtend(base),
     (a, signal) => exec("browser_state", a, signal),
   );
   register(
     "browser_exec",
-    'Run an async JavaScript function body for batch actions or custom extraction. Copy session_id from session_open. wait_seconds accepts 0–30 (default 15). Use await and return a JSON value. page always addresses the current task tab; a clicked link\'s new tab is not automatically adopted. Native locator actions already scroll and check their target. For native actions use page.locator({within: css,role: role,name: exactAccessibleName}) to target a control within one container (within is optional). Locator actions accept a final options object with a browser_wait condition in verify, e.g. fill(text,{verify:{selector,state:"value",value}}). Inspect executed and verification.matched before another write. CSS locators also support read and waitFor. Available: page.goto(url), page.observe(options), page.locator(css).click({hold_ms:1500})/fill(text)/press(key)/select(values)/hover()/scroll(deltaY,deltaX), page.read({selector,mode: text or tables,snapshot_id,offset,limit}), page.wait({selector,text,state,timeout_ms}), page.evaluate(functionOrExpression,arg,{timeout_ms}), and page.frameLocator(css) for a single same-origin iframe. Each page.evaluate timeout is 1–20,000ms (default 10,000); allow enough time in the outer browser_exec timeout_ms for all steps. Keep each page.evaluate result within 24,000 JSON characters: project fields, paginate, or use page.read with a snapshot. result_too_large means that evaluation ran but its result could not be returned. For outcome_unknown or result_too_large, inspect browser_state or browser_observe before continuing. IMPORTANT: window/document exist ONLY inside page.evaluate, e.g. return await page.evaluate(() => document.title). This code runs in isolated QuickJS, not in the page or Node. No setTimeout/setInterval in this outer runtime: prefer page.wait or locator.waitFor for conditions; use await page.sleep(ms) for a cancellable 0-10000 ms delay. click() is a normal native click; click({hold_ms:1500}) holds the native mouse button before release. DOM dispatchEvent is synthetic input, not a native gesture. An unsupported tool gesture does not prove the website lacks that gesture. Only JSON state persists across calls; local variables/functions do not. Await every browser call. Stable operation_id recovers without replay. After yielding use operation_status for that same operation; operation_cancel stops it. Failed code may have completed steps: inspect the page and steps_completed before continuing, never replay the whole batch blindly. Session close clears state.',
+    browserExecDescription,
     browserExecSchema.safeExtend({ ...base, wait_seconds: wait }),
     async (a, signal) => {
       const { session_id, operation_id, wait_seconds, ...args } = a;
@@ -343,13 +353,16 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
         stderr_offset: offset,
       })
       .strict(),
-    async (a) =>
-      commandOutputPage(
-        await control.waitOperation(agentConnection, a.operation_id, a.wait_seconds),
-        a.output_limit_chars,
-        a.stdout_offset,
-        a.stderr_offset,
-      ),
+    async (a) => {
+      const { tool, receipt } = await control.waitOperationWithTool(
+        agentConnection,
+        a.operation_id,
+        a.wait_seconds,
+      );
+      return tool.startsWith("browser_")
+        ? receipt
+        : commandOutputPage(receipt, a.output_limit_chars, a.stdout_offset, a.stderr_offset);
+    },
   );
   register(
     "operation_cancel",

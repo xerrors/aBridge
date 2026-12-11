@@ -3,6 +3,12 @@ import { addAbortListener } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   CAPABILITIES,
+  browserActSchema,
+  browserEvaluateSchema,
+  BROWSER_EVALUATE_DEFAULT_MS,
+  BROWSER_EXEC_MAX_MS,
+  BROWSER_EXEC_VALUE_PREVIEW_CHARS,
+  browserLocateActSchema,
   PROTOCOL_VERSION,
   OPERATION_START_SECONDS,
   SESSION_IDLE_SECONDS,
@@ -98,6 +104,7 @@ interface Pending {
   output: { stdout: string; stderr: string };
   starts: { stdout: number; stderr: number };
   parentId?: string;
+  scriptEvaluation?: boolean;
 }
 interface Cached {
   response: OperationResponse;
@@ -105,7 +112,6 @@ interface Cached {
   bytes: number;
   finished: number;
 }
-
 function sortedJson(value: unknown): string {
   if (Array.isArray(value)) return "[" + value.map(sortedJson).join(",") + "]";
   if (object(value))
@@ -203,8 +209,9 @@ export class ControlService {
       ...(online && connection.interactionState ? { interaction_state: connection.interactionState } : {}),
       capabilities,
       available,
-      available_tools: supportedDeviceTools(device.kind, device.platform).filter((tool) =>
-        [...requiredCapabilities(tool, {})].every((cap) => available[cap]),
+      available_tools: supportedDeviceTools(device.kind, device.platform).filter(
+        (tool) =>
+          tool !== "browser_api" && [...requiredCapabilities(tool, {})].every((cap) => available[cap]),
       ),
       platform: device.platform,
       version: device.version,
@@ -630,6 +637,11 @@ export class ControlService {
       response.output = { ...pending.output };
       if (pending.starts.stdout || pending.starts.stderr)
         response.output_start_offsets = { ...pending.starts };
+      // Checked after authorization. Only a still-running browser_exec has this snapshot.
+      if (pending.operation.tool === "browser_exec") {
+        const progress = this.browserExecutions.runningProgress(id);
+        if (progress) response.progress = progress;
+      }
     } else if (operation.status === "executed") {
       response.result_available = false;
       response.message = "Temporary result expired; the operation will not be executed again";
@@ -641,6 +653,13 @@ export class ControlService {
     id: string,
     waitSeconds = 15,
   ): Promise<OperationResponse> {
+    return (await this.waitOperationWithTool(agentConnection, id, waitSeconds)).receipt;
+  }
+  async waitOperationWithTool(
+    agentConnection: AgentConnection,
+    id: string,
+    waitSeconds = 15,
+  ): Promise<{ tool: Operation["tool"]; receipt: OperationResponse }> {
     if (!Number.isFinite(waitSeconds) || waitSeconds < 0 || waitSeconds > 30)
       throw new BridgeError("invalid_wait", "wait_seconds must be 0–30", 422);
     return this.awaitReceipt(agentConnection, id, waitSeconds);
@@ -649,28 +668,34 @@ export class ControlService {
     agentConnection: AgentConnection,
     id: string,
     waitSeconds: number,
-  ): Promise<OperationResponse> {
+    evaluationOwner?: Pending,
+  ): Promise<{ tool: Operation["tool"]; receipt: OperationResponse }> {
     const operation = this.authorizedOperation(agentConnection, id);
-    const pending = this.pending.get(id),
+    const live = this.pending.get(id),
+      pending = evaluationOwner ?? live,
       required = pending?.required ?? this.cache.get(id)?.required;
     if (required) this.authorizeResultAccess(agentConnection, operation, required);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result =
-        pending && waitSeconds > 0
-          ? await Promise.race([
-              pending.promise,
-              new Promise<undefined>((resolve) => {
-                timer = setTimeout(() => resolve(undefined), waitSeconds * 1000);
-              }),
-            ])
-          : undefined;
+      let result: OperationResponse | undefined;
+      if (evaluationOwner && evaluationOwner !== live) {
+        result = await evaluationOwner.promise;
+      } else if (pending && waitSeconds > 0) {
+        result = await Promise.race([
+          pending.promise,
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), waitSeconds * 1000);
+          }),
+        ]);
+      }
       // This is the single access seam for both synchronous and yielding tools.
       const currentOperation = this.authorizedOperation(agentConnection, id);
       if (required) this.authorizeResultAccess(agentConnection, currentOperation, required);
-      return result
-        ? this.operationResponse(agentConnection, currentOperation, result)
-        : this.operationStatus(agentConnection, id);
+      const receipt =
+        result && (evaluationOwner || !pending?.scriptEvaluation)
+          ? this.operationResponse(agentConnection, currentOperation, result)
+          : this.operationStatus(agentConnection, id);
+      return { tool: currentOperation.tool, receipt };
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -687,13 +712,25 @@ export class ControlService {
   ): Promise<OperationResponse> {
     signal?.throwIfAborted();
     const { tool, arguments: args } = parseDeviceToolRequest({ tool: requestedTool, arguments: input });
+    if (tool === "browser_api" && !parentId)
+      throw new BridgeError("unsupported_tool", "Use browser_exec for browser SDK calls", 422);
     // Input preparation, transport and the bounded follow-up observation share the usual 30s.
     // A native hold and an explicit verification run sequentially before that observation.
+    let action;
+    if (tool === "browser_act" || tool === "browser_locate_act") action = args;
+    if (tool === "browser_api" && args.method === "act") action = browserActSchema.parse(args.params);
+    if (tool === "browser_api" && args.method === "locate_act")
+      action = browserLocateActSchema.parse(args.params);
+    const evaluation =
+      tool === "browser_evaluate"
+        ? args
+        : tool === "browser_api" && args.method === "evaluate"
+          ? browserEvaluateSchema.parse(args.params)
+          : undefined;
     const extraMilliseconds =
-      tool === "browser_act" || tool === "browser_locate_act"
-        ? (args.action.type === "click" ? (args.action.hold_ms ?? 0) : 0) + (args.verify?.timeout_ms ?? 0)
-        : 0;
-    const deadline = this.mono() + 30 + extraMilliseconds / 1000;
+      (action?.action.type === "click" ? (action.action.hold_ms ?? 0) : 0) +
+      (action?.verify?.timeout_ms ?? 0);
+    let deadline = this.mono() + 30 + extraMilliseconds / 1000;
     const required = [...requiredCapabilities(tool, args)];
     let { current, session, device } = this.operationTarget(agentConnection, sessionId, required);
     const requestHash = createHash("sha256")
@@ -744,6 +781,27 @@ export class ControlService {
     )
       throw new BridgeError("busy", "Device execution queue is full", 429);
     signal?.throwIfAborted();
+    let dispatchArgs = args;
+    if (evaluation) {
+      const remaining =
+        parentId === undefined ? BROWSER_EXEC_MAX_MS : this.browserExecutions.remainingMilliseconds(parentId);
+      if (remaining <= 0)
+        throw new BridgeError(
+          "evaluation_budget_exhausted",
+          "Browser execution budget ran out before page evaluation was dispatched",
+        );
+      // Allow the device to report its own evaluation deadline before parent cancellation.
+      const receiptAllowance = parentId === undefined ? 0 : Math.min(1000, Math.floor(remaining / 10));
+      const available = remaining - receiptAllowance;
+      const requested =
+        evaluation.timeout_ms ?? (parentId === undefined ? BROWSER_EVALUATE_DEFAULT_MS : available);
+      const timeout_ms = Math.min(requested, available);
+      const params = { ...evaluation, timeout_ms };
+      dispatchArgs = tool === "browser_api" ? { ...args, params } : params;
+      // Allow a bounded receipt transit window after the device's wait.
+      // The parent still stops the script at its own deadline.
+      deadline = this.mono() + timeout_ms / 1000 + 1;
+    }
     this.store.createOperation({
       id,
       owner_id: current.owner_id,
@@ -762,7 +820,7 @@ export class ControlService {
     const promise = new Promise<OperationResponse>((done) => {
       resolve = done;
     });
-    this.pending.set(id, {
+    const pending: Pending = {
       operation: this.store.operation(id)!,
       required,
       promise,
@@ -770,7 +828,9 @@ export class ControlService {
       output: { stdout: "", stderr: "" },
       starts: { stdout: 0, stderr: 0 },
       parentId,
-    });
+      scriptEvaluation: parentId !== undefined && evaluation !== undefined,
+    };
+    this.pending.set(id, pending);
     this.renewSession(current, sessionId);
     if (tool === "browser_exec") {
       this.browserExecutions.start(id, sessionId, args, {
@@ -799,7 +859,8 @@ export class ControlService {
         sequence: ++connection.sequence,
         expires_at: this.now() + OPERATION_START_SECONDS,
         tool,
-        arguments: args,
+        ...(pending.scriptEvaluation ? { browser_eval_large_receipt: true } : {}),
+        arguments: dispatchArgs,
       }),
     );
     if (!sent)
@@ -808,7 +869,14 @@ export class ControlService {
         message: "Connection lost during delivery; execution will not be replayed",
       });
     if (!wait) return this.operationStatus(current, id);
-    const response = await this.awaitReceipt(current, id, Math.max(0, deadline - this.mono()));
+    // A child may finish before the transport send resolves. Only its owning execution
+    // keeps the original waiter, since the public receipt can omit the intermediate value.
+    const { receipt } = await this.awaitReceipt(
+      current,
+      id,
+      Math.max(0, deadline - this.mono()),
+      pending.scriptEvaluation ? pending : undefined,
+    );
     if (this.pending.has(id)) {
       // Request cancellation without adding an unbounded send to the response deadline.
       void this.cancelMatching(device.id, "Result deadline exceeded", { operationId: id });
@@ -821,7 +889,7 @@ export class ControlService {
       });
       return this.operationStatus(current, id);
     }
-    return response;
+    return receipt;
   }
   private operationTarget(agentConnection: AgentConnection, sessionId: string, required: Capability[]) {
     const current = this.currentAgentConnection(agentConnection),
@@ -1356,8 +1424,21 @@ export class ControlService {
     const response: OperationResponse = { operation_id: id, status };
     if (result !== undefined) response.result = result;
     if (error) response.error = error;
-    const bytes = Buffer.byteLength(JSON.stringify(response));
-    this.cache.set(id, { response, required: pending.required, bytes, finished: this.now() });
+    const keepInScript =
+      pending.scriptEvaluation &&
+      status === "executed" &&
+      object(result) &&
+      (JSON.stringify(result.value)?.length ?? 0) > BROWSER_EXEC_VALUE_PREVIEW_CHARS;
+    const cached: OperationResponse = keepInScript
+      ? {
+          operation_id: id,
+          status,
+          result_available: false,
+          message: "The intermediate evaluation value is available only inside its browser_exec call",
+        }
+      : response;
+    const bytes = Buffer.byteLength(JSON.stringify(cached));
+    this.cache.set(id, { response: cached, required: pending.required, bytes, finished: this.now() });
     this.cacheBytes += bytes;
     this.pending.delete(id);
     while (this.cache.size > 128 || this.cacheBytes > 32 * 1024 * 1024) {
