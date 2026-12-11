@@ -58,18 +58,18 @@ def report(manifest, run_path):
         raise ValueError("Scorer source revision differs from the manifest")
 
     original = {}
-    for row in run["tasks"]:
-        case = (row["slot"], row["task_id"])
-        if case in original:
-            raise ValueError(f"Duplicate result for task {row['task_id']}")
-        original[case] = checked_score(row)
-    if original.keys() != cases(manifest):
+    for status in SCORES:
+        for task_id in run["tasks"][status]:
+            if task_id in original:
+                raise ValueError(f"Duplicate result for task {task_id}")
+            original[task_id] = status
+    if original.keys() != {task for _, task in cases(manifest)}:
         raise ValueError("Results do not cover the complete task manifest")
 
     resolved = original.copy()
     retries = set()
     for row in run["retries"]:
-        case = (row["slot"], row["task_id"])
+        case = row["task_id"]
         method = row["method"]
         attempt = (case, method)
         if method not in ("regrade", "rerun") or attempt in retries or resolved.get(case) != "error":
@@ -83,33 +83,35 @@ def report(manifest, run_path):
     return summary
 
 
-def grade(manifest, args):
+def open_scorer(manifest, dataset, config):
     from webarena_verified.api import WebArenaVerified
     from webarena_verified.core.utils.checksum import compute_evaluator_checksum
     from webarena_verified.types.config import WebArenaVerifiedConfig
 
-    if args.task_id not in {task for _, task in cases(manifest)}:
-        raise ValueError("Task is outside the published scope")
-    checksum = compute_evaluator_checksum()
-    if checksum != manifest["scorer_checksum"]:
+    if compute_evaluator_checksum() != manifest["scorer_checksum"]:
         raise ValueError(f"Install the WebArena-Verified scorer at {manifest['scorer_revision']}")
-
-    dataset = args.dataset.resolve(strict=True)
+    dataset = dataset.resolve(strict=True)
     if sha256(dataset.read_bytes()).hexdigest() != manifest["dataset_sha256"]:
         raise ValueError("Official dataset differs from the published digest")
-    config = WebArenaVerifiedConfig.from_file(args.config, test_data_file_override=dataset)
-    result = WebArenaVerified(config=config).evaluate_task(
-        task_id=args.task_id,
-        agent_response=args.response,
-        network_trace=args.trace,
-    )
-    status = str(result.status.value).lower()
-    output = {"task_id": args.task_id, "status": status, "score": result.score}
-    checked_score(output)
+    config = WebArenaVerifiedConfig.model_validate({**config, "test_data_file": dataset})
+    return WebArenaVerified(config=config)
+
+
+def score_artifacts(scorer, task_id, response, trace):
+    result = scorer.evaluate_task(task_id=task_id, agent_response=response, network_trace=trace)
+    record = {"task_id": task_id, "status": result.status.value.lower(), "score": result.score}
+    checked_score(record)
+    return record
+
+
+def grade(manifest, args):
+    if args.task_id not in {task for _, task in cases(manifest)}:
+        raise ValueError("Task is outside the published scope")
+    scorer = open_scorer(manifest, args.dataset, read_json(args.config))
     return {
-        **output,
+        **score_artifacts(scorer, args.task_id, args.response, args.trace),
         "scorer_package_version": version("webarena-verified"),
-        "scorer_checksum": checksum,
+        "scorer_checksum": manifest["scorer_checksum"],
         "dataset_sha256": manifest["dataset_sha256"],
     }
 

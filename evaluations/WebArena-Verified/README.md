@@ -1,45 +1,34 @@
-# WebArena-Verified
+# WebArena-Verified Hard 100
 
-本目录记录 aBridge 在 WebArena-Verified Hard 题集上选定的 100 道题。任务由上游提供，完成情况由上游评分器判定。公开结果使用本目录的固定清单作为分母。[上游项目](https://github.com/ServiceNow/webarena-verified) · [Hard 题集](https://github.com/ServiceNow/webarena-verified/blob/v1.0.0/assets/dataset/subsets/webarena-verified-hard.json)
+[固定题单](hard100.json)共 100 题。[原轮成绩](results/2026-12-11-69d1898.json)为 **79/100**，含 20 题失败、1 题评分报错。第 235 题补评和重跑均复现上游评分错误。原轮测试提交 `69d1898`，使用 Pi Agent 和 HTTP 录制代理。下方脚本使用 Python Responses 和 Playwright HAR，产生独立结果。
 
-## 清单和成绩
+## 跑题
 
-- [hard100.json](hard100.json) 固定题号、两槽的顺序、数据 SHA-256 和评分器源码版本。两槽分别有 63 和 37 道题。
-- [results](results/README.md) 保存被测提交、产物 SHA-256、模型、工具清单、预算、逐题得分、耗时和调用次数。
-- [evaluate.py](evaluate.py) 校验公开结果、汇总计分，并可调用上游评分器处理自备的单题产物。
+需要 Linux x86-64、Docker、Python 3.12、[Chrome for Testing](https://googlechromelabs.github.io/chrome-for-testing/)（验证版本 158.0.8127.107）和 Responses 模型服务。用 `npm install && npm run build` 构建 aBridge，按[部署说明](../../docs/deployment.md)启动两个使用独立数据目录的本地 Server。每个 Server 建一个浏览器设备和只授权该设备的 Agent 连接。单跑第 21 题只需槽 0。
 
-原始轮的通过率为通过题数除以 100。失败和评分报错各占一个题位，都没有通过分。用原始产物补评记为 `regrade`，从初始站点重新跑一题记为 `rerun`。两者都只针对原轮评分报错的题。原始记录保留，JSON 另列按补评或重跑结果计算的汇总。
-
-## 运行条件
-
-本轮用对应提交构建 aBridge Server 和 Chrome 扩展。模型通过 OpenAI-compatible Responses 接口调用，并从 MCP 获得结果中列出的 13 个工具。每题最多 50 次模型调用、80 次工具调用、1,200 秒，浏览器视口为 1280 × 800，图像上下文预算为 12 MiB。
-
-每个槽有独立站点和浏览器 Profile。每题先恢复关联站点的数据，再从上游任务入口执行，最后保存响应与网络记录。并行时每个槽只执行一题。原轮使用本地部署和代理调度器。公开脚本提供评分和汇总，端到端运行还需复现者配置站点、模型服务、aBridge MCP、代理调度及记录采集。
-
-## 复现评分
-
-使用 Python 3.12，安装与运行记录中源码一致的评分器，并下载冻结的数据文件。
+在仓库根目录运行这些命令。
 
 ```sh
-python3.12 -m venv .local/webarena-verified/venv
-.local/webarena-verified/venv/bin/python -m pip install \
-  'webarena-verified @ git+https://github.com/ServiceNow/webarena-verified.git@6473f72db5dcefc97b5725b59e734504edc28a21'
-curl --fail --location \
-  https://raw.githubusercontent.com/ServiceNow/webarena-verified/cd04cb7330bf22a3409a8e3ef6b7b2ec671d3a1f/assets/dataset/webarena-verified.json \
-  --output .local/webarena-verified/dataset.json
+suite=evaluations/WebArena-Verified
+work=.local/webarena-verified
+mkdir -p "$work"
+git clone --depth 1 --branch v1.2.3 https://github.com/ServiceNow/webarena-verified.git "$work/upstream"
+python3.12 -m venv "$work/venv"
+"$work/venv/bin/pip" install \
+  'webarena-verified @ git+https://github.com/ServiceNow/webarena-verified.git@6473f72db5dcefc97b5725b59e734504edc28a21' \
+  'playwright==1.65.3'
+curl -fL https://raw.githubusercontent.com/ServiceNow/webarena-verified/cd04cb7330bf22a3409a8e3ef6b7b2ec671d3a1f/assets/dataset/webarena-verified.json \
+  -o "$work/dataset.json"
+cp "$suite/run.example.json" "$work/run.json"
 ```
 
-评分器源码来自 v1.2.3，数据来自 v1.0.0。历史运行记录里的包版本是 1.0.0，运行清单还记录了实际导入的评分器源码提交。脚本核对上游 evaluator checksum 和数据文件 SHA-256。[评分器发布](https://github.com/ServiceNow/webarena-verified/releases/tag/v1.2.3) · [上游评分说明](https://servicenow.github.io/webarena-verified/getting_started/usage/)
-
-用上游格式准备一份本地 JSON 配置，其站点地址与待评分网络记录一致。再提供该题的结构化 Agent 响应和 HAR。
+填写 Chrome 路径、模型地址和设备 ID，设置配置所列的 Key 环境变量。脚本使用上游测试账户。每题重建所用站点并启动新 Chrome Profile。
 
 ```sh
-.local/webarena-verified/venv/bin/python evaluations/WebArena-Verified/evaluate.py grade \
-  --task-id 21 \
-  --config .local/webarena-verified/config.json \
-  --dataset .local/webarena-verified/dataset.json \
-  --response .local/webarena-verified/agent_response.json \
-  --trace .local/webarena-verified/network.har
+"$work/venv/bin/python" "$suite/run.py" --config "$work/run.json" \
+  --upstream "$work/upstream" --dataset "$work/dataset.json" \
+  --out "$work/task-21" --task-id 21
+python3 "$suite/evaluate.py" report "$suite/results/2026-12-11-69d1898.json"
 ```
 
-题面和评分规则从上游取得。原始 Agent 响应、HAR、轨迹、屏幕截图和运行配置按本地记录保管，提交到本目录的是白名单字段和校验值。
+跑全套时去掉 `--task-id`，改用一个新输出目录。每题预算为 50 次模型调用、80 次工具调用和 20 分钟。回答、HAR 和轨迹留在本地。单题重评参数见 `evaluate.py grade --help`。
