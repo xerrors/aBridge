@@ -524,6 +524,7 @@ export class BrowserDeviceClient {
         method: message.tool.slice(8),
         session_id: message.session_id,
         params: message.arguments,
+        allowLargeEvaluationReceipt: message.browser_eval_large_receipt === true,
         receivedAt,
         isCancelled: () => this.cancelledOperations.has(id),
         // A new admission takes ownership even if the previous receipt is still saving.

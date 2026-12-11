@@ -4,6 +4,10 @@ import { fail } from "./types.js";
 
 type Fields = Record<string, unknown>;
 export type SendCommand = (page: TaskTab, name: string, params: Fields) => Promise<object | undefined>;
+export type NavigationNetworkEvent = {
+  requestId: string;
+  request?: { type: unknown; documentURL: unknown; url: unknown };
+};
 interface Watch {
   session: string;
   page: TaskTab;
@@ -52,6 +56,10 @@ function metadata(name: string, params: Fields): Fields {
 /** A consumer owns a queue, never the debugger connection. Page events are already enabled by TaskTabs. */
 export class BrowserCdp {
   private readonly watches = new Map<string, Watch>();
+  private readonly navigationWatches = new Map<
+    number,
+    { page: TaskTab; receive: (event: NavigationNetworkEvent) => void }
+  >();
   constructor(private readonly send: SendCommand) {}
 
   async run(session: string, page: TaskTab, method: string, params: Fields): Promise<Fields> {
@@ -104,6 +112,21 @@ export class BrowserCdp {
   }
 
   event(tabId: number, name: string, params?: object) {
+    const navigationWatch = this.navigationWatches.get(tabId);
+    const data = params as Fields | undefined;
+    if (navigationWatch && typeof data?.requestId === "string") {
+      if (name === "Network.requestWillBeSent")
+        navigationWatch.receive({
+          requestId: data.requestId,
+          request: {
+            type: data.type,
+            documentURL: data.documentURL,
+            url: (data.request as Fields | undefined)?.url,
+          },
+        });
+      else if (name === "Network.loadingFinished" || name === "Network.loadingFailed")
+        navigationWatch.receive({ requestId: data.requestId });
+    }
     for (const watch of this.watches.values()) {
       if (watch.page.tabId !== tabId || watch.name !== name) continue;
       const data = metadata(name, (params ?? {}) as Fields);
@@ -126,7 +149,35 @@ export class BrowserCdp {
   }
 
   private hasNetwork(page: TaskTab) {
-    return [...this.watches.values()].some((w) => w.page === page && w.name.startsWith("Network."));
+    return (
+      this.navigationWatches.get(page.tabId!)?.page === page ||
+      [...this.watches.values()].some((w) => w.page === page && w.name.startsWith("Network."))
+    );
+  }
+
+  /** A navigation preview shares the page's existing Network domain with SDK subscribers. */
+  async watchNavigationNetwork(
+    page: TaskTab,
+    receive: (event: NavigationNetworkEvent) => void,
+    send: SendCommand,
+  ): Promise<() => Promise<void>> {
+    const tabId = page.tabId!;
+    if (this.navigationWatches.has(tabId)) throw fail("session_busy", "页面导航预览尚未结束");
+    const enable = !this.hasNetwork(page);
+    const watch = { page, receive };
+    this.navigationWatches.set(tabId, watch);
+    const release = async () => {
+      if (this.navigationWatches.get(tabId) !== watch) return;
+      this.navigationWatches.delete(tabId);
+      if (page.attached && !this.hasNetwork(page)) await send(page, "Network.disable", {});
+    };
+    try {
+      if (enable) await send(page, "Network.enable", {});
+      return release;
+    } catch (error) {
+      await release().catch(() => {});
+      throw error;
+    }
   }
   private async close(id: string, watch: Watch) {
     this.watches.delete(id);
@@ -155,6 +206,7 @@ export class BrowserCdp {
     };
   }
   forget(tabId: number) {
+    this.navigationWatches.delete(tabId);
     for (const [id, watch] of this.watches) if (watch.page.tabId === tabId) this.watches.delete(id);
   }
 }

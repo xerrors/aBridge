@@ -40,19 +40,19 @@ Agent 用 `devices_list` 找到浏览器设备，再用设备 ID 开启只请求
 
 `browser_exec` 运行期间也可调用 `browser_state`。JavaScript 对话框阻塞任务页时，可用 `session_close` 结束会话。
 
-`browser_open` 和 `page.goto` 的导航完成只表示文档已载入。稍后出现的内容用 `browser_wait` 或 `page.wait({selector})`。
+`browser_open` 和 `page.goto` 的导航完成表示文档已载入。`browser_open` 生成预览前，扩展可为页面声明的忙碌状态或近期同源内容请求等待最多 2.5 秒。`page.goto` 返回导航回执。需要确认指定内容时用 `browser_wait` 或 `page.wait({selector})`。确认当前文档返回 HTTP 4xx 或 5xx 时，导航预览会包含 `document_http_status`，正文和控件引用仍可用。
 
 `browser_act` 的外层参数 `wait_after_ms` 决定动作完成后、读取页面与截图前的等待时间，默认 `2000` 毫秒，可设 `0–10000` 的整数。例如 `3000` 等待 3 秒，`0` 立即观察。`observe_after=false` 不等待，单独的 `browser_open` 与 `browser_observe` 不新增固定等待。等待计入已有时间预算，可被取消或会话关闭打断。动作已经执行但后续观察失败时，只重新观察，不重复点击。
 
 一次观察包括页面可见文本、控件和链接。观察会优先返回有语义的控件，也可以用 StaticText 引用定位文字、用指针目标定位未命名的可见图标。后续动作应原样传回 `observation_id`（`obs_` 加 8 位 Base64URL）。引用绑定到会话和文档版本，最长有效 60 秒，执行动作或导航后需要刷新。
 
-`browser_observe` 的 `selector` 可把观察范围缩小到一个 CSS 容器。`query` 接受一个非空字符串或 1–20 个非空字符串。正文与控件都按忽略大小写的子串匹配，数组中命中任一项即可。每项最多 200 字符，总长最多 2,000 字符。`page_summary` 提供未过滤的短摘要，`scan`、`elements_total` 和 `elements_returned` 说明扫描范围。还想看后续匹配控件时，用同一查询，把 `next_element_offset` 传入 `element_offset`。续页会重新扫描当前页面并签发引用，动态页面上的顺序可能变化。读取长正文可用 `browser_read`。
+`browser_observe` 的 `selector` 可把观察范围缩小到一个 CSS 容器。`query` 接受一个非空字符串或 1–20 个非空字符串。正文与控件都按忽略大小写的子串匹配，数组中命中任一项即可。每项最多 200 字符，总长最多 2,000 字符。`page_summary` 提供未过滤的短摘要，`scan`、`elements_total` 和 `elements_returned` 说明扫描范围。还想看后续匹配控件时，用同一查询，把 `next_element_offset` 传入 `element_offset`，并保留原 `selector`（如有）。续页会重新扫描当前页面并签发引用，动态页面上的顺序可能变化。读取长正文可用 `browser_read`。
 
-同一次正文读取可附带可选的 `structure`：上限 400 字符，只含已声明的 aria-current、aria-sort、aria-busy，以及非表单链接、表头或按钮的短可见标签，还有表 id、表头文本和行数，不含表单值；装不进既有观察预算时整段省略。读取表格时，显式选择器必须唯一命中一个元素。
+同一次正文读取可附带可选的 `structure`：上限 400 字符，只含已声明的 aria-current、aria-sort、aria-busy，以及非表单链接、表头或按钮的短可见标签，还有表选择器、表头文本和行数，不含表单值；装不进既有观察预算时整段省略。表选择器仅在能唯一定位该表时返回。读取表格时，显式选择器必须唯一命中一个元素。
 
 零个匹配表示本次扫描在已加载内容中没有找到结果。链接的 `target` 来自页面声明，实际新标签见回执中的 `opened_tabs`。需要截图时，在观察请求中明确开启，MCP 会返回图片块。[执行契约](architecture.md)
 
-点击、按键和悬停由扩展通过 Chrome debugger 执行。原生动作会先滚动并核对目标。填充使用浏览器文本输入，原生下拉框使用 DOM 语义事件。`scroll` 改变最近可滚动容器或页面的 DOM 偏移，回执返回实际移动量。Document 引用可用于按键和滚动，并保留当前键盘焦点。指针准备保持原焦点，按元素引用发送按键时才定位焦点。
+点击、按键和悬停由扩展通过 Chrome debugger 执行。原生动作会先滚动并核对目标。填充使用浏览器文本输入，原生下拉框使用 DOM 语义事件。`scroll` 改变最近可滚动容器或页面的 DOM 偏移，回执返回实际移动量。Document 引用的 `available_actions` 列出按键和滚动。这些动作保留当前键盘焦点。指针准备保持原焦点，按元素引用发送按键时才定位焦点。
 
 发现目标只读、类型不匹配或被覆盖时，扩展会在预检中拒绝并保留任务页。若是嵌套容器裁剪，扩展可以尝试滚动到可见位置后再次检查。收到执行回执后，使用新观察核对站点是否完成了预期操作或导航。
 
@@ -81,11 +81,11 @@ Agent 用 `devices_list` 找到浏览器设备，再用设备 ID 开启只请求
 
 直接工具 `browser_observe`、`browser_act`、`browser_read`、`browser_wait`、`browser_state` 各完成主任务页上的一次观察、动作、分页读取或等待。
 
-`browser_open` 和 `browser_act` 随回执返回简短预览，其中的元素引用可以直接使用。正文预览最多 1400 个字符。`text_truncated` 表示还有正文，按控件续读时把 `next_element_offset` 传给 `browser_observe` 的 `element_offset`。也可以用 `query` 查找目标，或用 `browser_read` 分页读取正文。主动调用 `browser_observe` 时正文预算为 4000 个字符。
+`browser_open` 和 `browser_act` 随回执返回简短预览，其中的元素引用可以直接使用。正文预览最多 1400 个字符。`text_truncated` 表示还有正文，按控件续读时把 `next_element_offset` 传给 `browser_observe` 的 `element_offset`。也可以用 `query` 查找目标，或用 `browser_read` 分页读取正文。主动调用 `browser_observe` 时正文预算为 4000 个字符。控件需要续页且可唯一识别主内容时，`next_step` 可给出缩小观察范围的选择器。
 
 脚本里的局部读取仍是结构化结果。已有观察或正文够用时直接读。`await page.info()` 一次返回 URL 和标题；`await page.url()` 与 `await page.title()` 会各自再调用它，调用时要写 `await`。正文是 `(await page.read()).text`。`page.observe`、`sdk.inspect`、`page.locator` 和 `sdk.extractTable` 只描述这次读到的容器或快照。`sdk.inspect` 省略选择器时读取 `body`，默认 `limit` 为 1，文本、属性和控件会截断。
 
-`page.evaluate(fn, arg, options?)`、`page.$eval(css, fn, arg, options?)` 与 `page.$$eval(css, fn, arg, options?)` 在网页里执行，能使用 `document`、`window`、`fetch` 和 `location`。函数看不到 QuickJS 局部变量，额外数据放在一个 JSON 参数里。`$eval` 把首个匹配元素传给函数；零个匹配抛出明确错误，空元素仍会调用函数。`$$eval` 把匹配元素数组传给函数，零个匹配时数组为空。多个匹配时 `$eval` 只传第一个。`page.locator(css).count()` 只接受 CSS 选择器，返回当前匹配数量，0 是正常结果。它不执行调用方脚本，不改页面，也不使当前观察引用失效；非法 CSS 返回 `invalid_selector`，不会记成 `outcome_unknown`。`page.evaluate`、`page.$eval` 与 `page.$$eval` 仍可能写入，脚本一旦提交就会使观察引用失效，提交后的异常按可能已生效处理。点击等动作仍要求唯一目标。同源 iframe 用 `page.frameLocator(css)` 上的同一组方法；子页用 `browser.page(id)`。调用形式见 `help("page.$eval")` 与 `help("page.$$eval")`。
+`page.evaluate(fn, arg, options?)`、`page.$eval(css, fn, arg, options?)` 与 `page.$$eval(css, fn, arg, options?)` 在网页里执行，能使用 `document`、`window`、`fetch` 和 `location`。函数看不到 QuickJS 局部变量，额外数据放在一个 JSON 参数里。`$eval` 把首个匹配元素传给函数；零个匹配抛出明确错误，空元素仍会调用函数。`$$eval` 把匹配元素数组传给函数，零个匹配时数组为空。多个匹配时 `$eval` 只传第一个。`page.locator(css).count()` 只接受 CSS 选择器，返回当前匹配数量，0 是正常结果。它不执行调用方脚本，不改页面，也不使当前观察引用失效；非法 CSS 返回 `invalid_selector`，不会记成 `outcome_unknown`。`page.evaluate`、`page.$eval` 与 `page.$$eval` 仍可能写入，脚本一旦提交就会使观察引用失效，提交后的异常按可能已生效处理。成功的脚本回执或未附新观察的动作回执可以通过 `invalidated_observation_id` 指出已失效的旧观察。点击等动作仍要求唯一目标。同源 iframe 用 `page.frameLocator(css)` 上的同一组方法；子页用 `browser.page(id)`。调用形式见 `help("page.$eval")` 与 `help("page.$$eval")`。
 
 ```javascript
 // 首个匹配。没有元素时抛错；空元素仍把该元素交给函数。
@@ -100,7 +100,7 @@ await page.locator(".title").count();
 
 `help()` 是简短索引。`help("page.read")` 会打印并返回该调用的签名、返回和限制；不要再 `return` 同一段说明。`help("page.$")` 会说明没有这个方法，并指向 `page.$eval` 或 `page.locator`。拼写接近的名字会给出对应方法。对象上真实存在、但没有专条的方法不会被说成未知。`await help("session")` 仍只返回已保存的全局名字、任务页和订阅。
 
-`sdk.keep(rows, {source, scope})` 在 filter、sort、map 或 return 之前复制调用方给出的 JSON 行，并用捕获时的下标取回。`rows` 可以是 `extractTable` 的数据行、`page.$$eval` 的列表，或 `page.evaluate` 已经返回的数组。返回值要赋给 `globalThis` 才能跨调用使用。`source` 和 `scope` 只在传入字符串时出现。页面脚本超过 24,000 个 JSON 字符的返回到不了 `keep`。
+`sdk.keep(rows, {source, scope})` 在 filter、sort、map 或 return 之前复制调用方给出的 JSON 行，并用捕获时的下标取回。`rows` 可以是 `extractTable` 的数据行、`page.$$eval` 的列表，或 `page.evaluate` 已经返回的数组。返回值要赋给 `globalThis` 才能跨调用使用。`source` 和 `scope` 只在传入字符串时出现。Server 与扩展都支持大回执时，页面求值回执可在 512 KiB UTF-8 JSON 预算内交给 QuickJS。把原行留在脚本里，用 `return` 返回所需片段。
 
 ### Browser SDK
 
@@ -178,14 +178,14 @@ return batch;
 
 ### 执行与数据限制
 
-| 范围     | 限制与处理                                                                                                                                                                                                                             |
-| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 调用时间 | 脚本默认运行 20 秒，`timeout_ms` 最大 120 秒。`wait_seconds` 默认等 15 秒。未收到终态时用原 `operation_id` 调用 `operation_status` 或 `operation_cancel`                                                                               |
-| 网页脚本 | `page.evaluate`、`page.$eval`、`page.$$eval` 和同源 Frame 的对应方法继承派发时的剩余时长。可传 `{timeout_ms: 3000}` 缩短单步等待。独立求值默认 10 秒。页面脚本返回值最多 24,000 个 JSON 字符。                                         |
-| 分页     | 每个任务页保留一份 `page.read` 快照，最多 100 万字符。用 `snapshot_id` 和 `offset: next_offset` 续读。文本按字符、表格按行分页，每次最多 200 行。新快照替换旧快照                                                                      |
-| 运行环境 | QuickJS 内存 16 MiB。每段代码最多发起 1,000 次调用，单次 RPC 的普通 JSON 数据上限 1 MiB。连续计算有中断限额                                                                                                                            |
-| 模型输出 | 日志最多 100 条、12,000 字符。最终 `value` 超过 24,000 个 JSON 字符时，返回 `value_truncated` 和预览。留在 `globalThis` 里的数据可继续切片                                                                                             |
-| 原行副本 | `sdk.keep` 最多保存 400,000 个 JSON 字符，超出则抛错且不保存。一次 `slice` 或 `pick` 最多 20 行、8,000 字符。样本最多 3 行、2,000 字符，超长行省略而不截短字符串。不写 `complete`。`reset`、会话结束或 Server 重启后消失；导航不会清掉 |
+| 范围     | 限制与处理                                                                                                                                                                                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 调用时间 | 脚本默认运行 20 秒，`timeout_ms` 最大 120 秒。`wait_seconds` 默认等 15 秒。未收到终态时用原 `operation_id` 调用 `operation_status` 或 `operation_cancel`                                                                                                                                         |
+| 网页脚本 | `page.evaluate`、`page.$eval`、`page.$$eval` 和同源 Frame 的对应方法继承派发时的剩余时长。可传 `{timeout_ms: 3000}` 缩短单步等待。独立求值默认 10 秒。脚本内的求值回执上限为 512 KiB UTF-8 JSON，旧版 Server 或扩展仍按 24,000 个 JSON 字符处理。超过上限时返回 `result_too_large`。脚本已执行。 |
+| 分页     | 每个任务页保留一份 `page.read` 快照，最多 100 万字符。用 `snapshot_id` 和 `offset: next_offset` 续读。文本按字符、表格按行分页，每次最多 200 行。新快照替换旧快照                                                                                                                                |
+| 运行环境 | QuickJS 内存 16 MiB。每段代码最多发起 1,000 次调用，单次 RPC 的普通 JSON 数据上限 1 MiB。连续计算有中断限额                                                                                                                                                                                      |
+| 模型输出 | 日志最多 100 条、12,000 字符。最终 `value` 超过 24,000 个 JSON 字符时，返回 `value_truncated` 和预览。留在 `globalThis` 里的数据可继续切片                                                                                                                                                       |
+| 原行副本 | `sdk.keep` 最多保存 400,000 个 JSON 字符，超出则抛错且不保存。一次 `slice` 或 `pick` 最多 20 行、8,000 字符。样本最多 3 行、2,000 字符，超长行省略而不截短字符串。不写 `complete`。`reset`、会话结束或 Server 重启后消失；导航不会清掉                                                           |
 
 ### 原生长按与等待
 

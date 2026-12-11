@@ -158,11 +158,12 @@ test("live browser progress is separate from the terminal receipt", async () => 
     );
 
     const page = commandOutputPage(live);
-    const carried = page.progress as JsonObject;
+    const carried = page.progress;
+    assert.ok(carried);
     assert.equal(page.status, "dispatched");
     assert.equal(carried.steps_completed, 1);
     assert.equal(carried.method, "locate_act");
-    assert.equal(carried.failed_step, undefined);
+    assert.equal(Object.hasOwn(carried, "failed_step"), false);
 
     assert.throws(
       () => fixture.control.operationStatus(fixture.stranger, started.operation_id),

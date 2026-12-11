@@ -1,4 +1,9 @@
-import { browserCdpCommands, browserCdpEvents, type DeviceToolInput } from "@abridge/protocol";
+import {
+  BROWSER_EVALUATE_RESULT_BYTES,
+  browserCdpCommands,
+  browserCdpEvents,
+  type DeviceToolInput,
+} from "@abridge/protocol";
 
 type ApiMethod = Exclude<DeviceToolInput<"browser_api">["method"], "reset">;
 type Fields = Record<string, unknown>;
@@ -19,6 +24,7 @@ function installBrowserSdk(
   publish: (image: string) => void,
   commands: readonly string[],
   events: readonly string[],
+  evaluationReceiptLimit: string,
 ) {
   const api = (method: ApiMethod, params: Fields = {}, page_id?: string) =>
     invoke("api", { method, page_id, params });
@@ -549,11 +555,13 @@ function installBrowserSdk(
     "page.sleep":
       "await page.sleep(ms) pauses for 0–10000 integer milliseconds. It is cancellable and counts toward the script timeout. For a page condition, use page.wait({selector}).",
     "page.evaluate":
-      "await page.evaluate(fnOrString,arg?,{timeout_ms?}) runs in the page. It inherits the remaining browser_exec budget. An explicit positive timeout_ms can shorten the wait. If that wait expires after submission, check the page before repeating any write. The function cannot capture QuickJS variables. Pass one JSON argument. document, window, and fetch are available there. For the first CSS match use page.$eval. For every match use page.$$eval. Return selected fields within 24000 JSON characters. result_too_large means the script ran. Submitted page.evaluate, page.$eval, and page.$$eval may write and drop observation references. For a CSS match count use page.locator(css).count(), which does not.",
+      "await page.evaluate(fnOrString,arg?,{timeout_ms?}) runs in the page. It inherits the remaining browser_exec budget. An explicit positive timeout_ms can shorten the wait. If that wait expires after submission, check the page before repeating any write. The function cannot capture QuickJS variables. Pass one JSON argument. document, window, and fetch are available there. For the first CSS match use page.$eval. For every match use page.$$eval. Page replies allow " +
+      evaluationReceiptLimit +
+      " of UTF-8 JSON. result_too_large means the script ran. Submitted page.evaluate, page.$eval, and page.$$eval may write and drop observation references. For a CSS match count use page.locator(css).count(), which does not.",
     "page.$eval":
-      "await page.$eval(css, fn, arg, {timeout_ms}?) runs fn in the page through page.evaluate. fn receives the first document.querySelector(css) element and one JSON arg (null if omitted). No match throws Error('No element matches selector …') before fn runs. An empty element still calls fn. Several matches pass only the first. fn cannot capture QuickJS variables. An invalid selector fails in the page. Same remaining budget and 24000 JSON character limit as page.evaluate. frameLocator(css).$eval reads that same-origin frame. Example: return await page.$eval('.title', (el, prefix) => prefix + (el.textContent || ''), 'Q:')",
+      "await page.$eval(css, fn, arg, {timeout_ms}?) runs fn in the page through page.evaluate. fn receives the first document.querySelector(css) element and one JSON arg (null if omitted). No match throws Error('No element matches selector …') before fn runs. An empty element still calls fn. Several matches pass only the first. fn cannot capture QuickJS variables. An invalid selector fails in the page. Same limits as page.evaluate. frameLocator(css).$eval reads that same-origin frame. Example: return await page.$eval('.title', (el, prefix) => prefix + (el.textContent || ''), 'Q:')",
     "page.$$eval":
-      "await page.$$eval(css, fn, arg, {timeout_ms}?) runs fn in the page through page.evaluate. fn receives Array.from(document.querySelectorAll(css)) and one JSON arg (null if omitted). Map or reduce inside fn. Only the return value is transferred. fn cannot capture QuickJS variables. Zero matches call fn with an empty array. An invalid selector fails in the page. Same remaining budget and 24000 JSON character limit as page.evaluate. frameLocator(css).$$eval reads that same-origin frame. For the first match use page.$eval. For the number of matches use page.locator(css).count(). Example: return await page.$$eval('.title', (els, prefix) => els.map((el) => prefix + (el.textContent || '')), 'Q:')",
+      "await page.$$eval(css, fn, arg, {timeout_ms}?) runs fn in the page through page.evaluate. fn receives Array.from(document.querySelectorAll(css)) and one JSON arg (null if omitted). Map or reduce inside fn. Only the return value is transferred. fn cannot capture QuickJS variables. Zero matches call fn with an empty array. An invalid selector fails in the page. Same limits as page.evaluate. frameLocator(css).$$eval reads that same-origin frame. For the first match use page.$eval. For the number of matches use page.locator(css).count(). Example: return await page.$$eval('.title', (els, prefix) => els.map((el) => prefix + (el.textContent || '')), 'Q:')",
     "page.cdp":
       "await page.cdp.send(name,params?) → protocol result. await page.cdp.subscribe(event,{url?}) → handle. Commands: " +
       commands.join(", ") +
@@ -641,7 +649,9 @@ function installBrowserSdk(
       " JSON characters, including source and scope. A sample whose JSON would pass " +
       SAMPLE_JSON_MAX +
       " characters is omitted instead of cut. Strings are not shortened. query_limited means this reply was capped. " +
-      "Assign the handle to globalThis. A local variable ends with the call. reset:true, session end, or server restart drops it. Navigation does not. page.evaluate results over 24000 JSON characters never arrive. Example: globalThis.orders = sdk.keep(table.rows, {source: table.source_url, scope: table.snapshot_id}); return orders.slice(0, 2)",
+      "Assign the handle to globalThis. A local variable ends with the call. reset:true, session end, or server restart drops it. Navigation does not. Page results can reach QuickJS within the " +
+      evaluationReceiptLimit +
+      " UTF-8 JSON transfer limit. Example: globalThis.orders = sdk.keep(table.rows, {source: table.source_url, scope: table.snapshot_id}); return orders.slice(0, 2)",
     "sdk.keep.at":
       "kept.at(index) returns {index, value} for one stored row. index is an integer from 0 through count-1. value is a copy. A row larger than the 24000-character host preview can still be stored; return one field if the exec result is value_truncated. Example: return orders.at(0)",
     "sdk.keep.slice":
@@ -876,5 +886,5 @@ function installBrowserSdk(
 // same self-contained factory as the production bundle, without Node globals.
 export const browserSdkSource = `{
   const __name = fn => fn;
-  (${installBrowserSdk.toString()})(invoke, __display, ${JSON.stringify(browserCdpCommands)}, ${JSON.stringify(browserCdpEvents)});
+  (${installBrowserSdk.toString()})(invoke, __display, ${JSON.stringify(browserCdpCommands)}, ${JSON.stringify(browserCdpEvents)}, ${JSON.stringify(`${BROWSER_EVALUATE_RESULT_BYTES / 1024} KiB`)});
 }`;
