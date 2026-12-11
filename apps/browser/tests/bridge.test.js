@@ -88,12 +88,13 @@ function fixture() {
     },
   };
   const bridge = new BrowserBridge(chrome, { now: () => now });
-  const request = (method, session_id = "s1", params = {}) =>
+  const request = (method, session_id = "s1", params = {}, allowLargeEvaluationReceipt = false) =>
     bridge.dispatch({
       id: `request-${++sequence}`,
       method,
       session_id,
       params: method === "act" ? { wait_after_ms: 0, ...params } : params,
+      allowLargeEvaluationReceipt,
     });
   return {
     bridge,
@@ -133,6 +134,8 @@ test("refs resolve backend node handles and click uses native CDP input", async 
     action: { type: "click", element_ref: "e1" },
   });
   assert.equal(act.result.route, "cdp_input");
+  assert.notEqual(act.result.observation.observation_id, obs.observation_id);
+  assert.equal(act.result.invalidated_observation_id, undefined);
   assert.equal(f.calls.find((c) => c[0] === "DOM.resolveNode")[2].backendNodeId, 99);
   const write = f.calls.find((c) => c[0] === "Runtime.callFunctionOn")[2];
   assert.equal(write.objectId, "internal-node-99");
@@ -166,6 +169,8 @@ test("a condition timeout preserves the dispatched input receipt", async () => {
     });
     assert.equal(result.status, "executed");
     assert.equal(result.result.input_dispatched, true);
+    assert.equal(result.result.observation, undefined);
+    assert.equal(result.result.invalidated_observation_id, obs.observation_id);
     assert.equal(result.result.verification.matched, matched);
     if (!matched) assert.equal(result.result.verification.error.code, "wait_timeout");
   }
@@ -1329,7 +1334,7 @@ test("nested table rows and cells retain their owning table", () => {
     "document",
     "HTMLTableElement",
     "selector",
-    "return (" + captureContent.toString() + ")(selector, 'table')",
+    "return (" + captureContent.toString() + ")(selector, 'table', () => undefined)",
   );
   const document = { body, querySelector: () => outer, querySelectorAll: () => [outer] };
   const all = read(document, Table, undefined);
@@ -1398,16 +1403,13 @@ test("explicit table selector reports every match instead of reading the first t
     "HTMLTableElement",
     "selector",
     "format",
-    "return (" + captureContent.toString() + ")(selector, format)",
+    "return (" + captureContent.toString() + ")(selector, format, () => undefined)",
   );
   const ambiguous = read(document, Table, ".card", "table");
   assert.equal(ambiguous.ambiguous, 2);
-  assert.deepEqual(ambiguous.targets, ["div#panel table#orders rows=1", "div#other table#draft rows=1"]);
+  assert.deepEqual(ambiguous.targets, []);
   assert.equal(JSON.stringify(ambiguous).includes(secret), false);
-  assert.deepEqual(read(document, Table, ".bare", "table").targets, [
-    "section in #region-9",
-    "section in #region-8",
-  ]);
+  assert.deepEqual(read(document, Table, ".bare", "table").targets, []);
   assert.equal(read(document, Table, ".card", "text"), "visible-orders");
   assert.throws(() => read(document, Table, ".missing", "table"), /Read target missing/);
   const all = read(document, Table, undefined, "table");
@@ -1425,8 +1427,7 @@ test("explicit table selector reports every match instead of reading the first t
   assert.equal(refused.status, "refused");
   assert.equal(refused.error.code, "target_not_unique");
   assert.match(refused.error.message, /命中 2 个元素/);
-  assert.match(refused.error.message, /div#panel table#orders rows=1/);
-  assert.match(refused.error.message, /div#other table#draft rows=1/);
+  assert.doesNotMatch(refused.error.message, /可缩小范围|仅列出部分/);
   assert.equal(refused.error.message.includes(secret), false);
   assert.equal(f.bridge.tabs.tasks.get("s1").snapshot, undefined);
   f.chrome.debugger.sendCommand = async (target, method, params) =>
@@ -1436,6 +1437,79 @@ test("explicit table selector reports every match instead of reading the first t
   const chosen = (await f.request("read", "s1", { mode: "tables", selector: "#orders" })).result;
   assert.equal(chosen.rows[0].cells[0].text, secret);
   assert.equal(chosen.rows.length, 1);
+});
+
+test("observed table selectors resolve ID-less tables and preserve long table IDs", async () => {
+  class Table {
+    localName = "table";
+    id = "";
+    constructor(values) {
+      this.rows = values.map((innerText) => ({ cells: [{ innerText, rowSpan: 1, colSpan: 1 }] }));
+    }
+  }
+  const first = new Table(["Choose a filter"]);
+  const second = new Table(["Apples", "Pears"]);
+  const third = new Table(["Oranges"]);
+  third.id = "catalog-report-table-" + "x".repeat(22);
+  third.getAttribute = (name) => (name === "aria-busy" ? "true" : null);
+  const longSelector = "#" + third.id;
+  const tables = new Map([
+    ["table", [first, second, third]],
+    ["table:nth-of-type(1)", [first]],
+    ["table:nth-of-type(2)", [second]],
+    [longSelector, [third]],
+    ["[aria-current],[aria-sort],[aria-busy]", [third]],
+  ]);
+  const document = {
+    baseURI: "https://example.com/",
+    body: {
+      localName: "body",
+      innerText: "Product list",
+      children: [first, second, third],
+      querySelectorAll: (selector) => tables.get(selector) ?? [],
+    },
+    querySelectorAll: (selector) => tables.get(selector) ?? [],
+  };
+  for (const table of [first, second, third]) {
+    table.ownerDocument = document;
+    table.parentElement = document.body;
+  }
+  const f = fixture();
+  await f.request("open", "s1", { url: document.baseURI });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && /capturePageEvidence|captureContent/.test(params.expression)) {
+      return {
+        result: {
+          value: runInNewContext(params.expression, {
+            document,
+            HTMLTableElement: Table,
+            CSS: { escape: (s) => s },
+          }),
+        },
+      };
+    }
+    return send(target, method, params);
+  };
+  const observation = (await f.request("observe")).result;
+  const selector = "table:nth-of-type(2)";
+  assert.ok(observation.structure.includes('table rows=2 selector="' + selector + '"'));
+  assert.ok(observation.structure.includes('table rows=1 selector="' + longSelector + '"'));
+  assert.ok(observation.structure.includes("table aria-busy=true"));
+  assert.ok(!observation.structure.includes("table" + longSelector.slice(0, 33)));
+  const ambiguous = await f.request("read", "s1", { mode: "tables", selector: "table" });
+  assert.equal(ambiguous.status, "refused");
+  assert.ok(ambiguous.error.message.includes('"' + selector + '" rows=2'));
+  assert.equal(ambiguous.error.message.includes("Apples"), false);
+  const scoped = await f.request("read", "s1", { mode: "tables", selector });
+  assert.equal(scoped.status, "executed");
+  assert.deepEqual(
+    Array.from(scoped.result.rows, (row) => row.cells[0].text),
+    ["Apples", "Pears"],
+  );
+  const byLongId = await f.request("read", "s1", { mode: "tables", selector: longSelector });
+  assert.equal(byLongId.status, "executed");
+  assert.equal(byLongId.result.rows[0].cells[0].text, "Oranges");
 });
 
 test("observe attaches a bounded structural note from the same page read", async () => {
@@ -1489,7 +1563,12 @@ test("observe attaches a bounded structural note from the same page read", async
       return [];
     },
   };
-  const scan = new Function("document", "return (" + capturePageEvidence.toString() + ")")({
+  const scan = new Function(
+    "document",
+    "return function(limit){return (" +
+      capturePageEvidence.toString() +
+      ").call(this,limit,() => undefined)}",
+  )({
     body,
     baseURI: "https://fixture.example/catalog",
   });
@@ -1501,13 +1580,18 @@ test("observe attaches a bounded structural note from the same page read", async
   assert.match(page.hint, /th#price aria-sort=ascending Price/);
   assert.match(page.hint, /button#save aria-busy=true Save/);
   assert.match(page.hint, /input#qty aria-busy=true/);
-  assert.match(page.hint, /table#stock aria-busy=true/);
-  assert.match(page.hint, /table#stock rows=5 cols=Item Name/);
+  assert.match(page.hint, /table aria-busy=true/);
+  assert.match(page.hint, /table rows=5 cols=Item Name/);
   assert.equal(page.hint.includes(secret), false);
   assert.equal(page.hint.includes("truncated"), false);
   assert.ok(page.hint.length <= 400);
   assert.deepEqual(
-    new Function("document", "return (" + capturePageEvidence.toString() + ")")({
+    new Function(
+      "document",
+      "return function(limit){return (" +
+        capturePageEvidence.toString() +
+        ").call(this,limit,() => undefined)}",
+    )({
       body: {
         innerText: "Catalog",
         querySelectorAll() {
@@ -1539,7 +1623,12 @@ test("observe attaches a bounded structural note from the same page read", async
       id: "n" + index + "x".repeat(40),
       getAttribute: (name) => (name === "aria-current" ? "page" : null),
     });
-  const limited = new Function("document", "return (" + capturePageEvidence.toString() + ")")({
+  const limited = new Function(
+    "document",
+    "return function(limit){return (" +
+      capturePageEvidence.toString() +
+      ").call(this,limit,() => undefined)}",
+  )({
     body: {
       localName: "body",
       innerText: "x",
@@ -2777,6 +2866,48 @@ test("pure validation accepts root keyboard actions and rejects readonly without
   assert.match(validateInput.call({ nodeType: 1, readOnly: true }, "fill"), /只读/);
 });
 
+test("document refs advertise the actions accepted by browser input validation", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: [
+          {
+            backendDOMNodeId: 400,
+            role: { value: "RootWebArea" },
+            name: { value: "Dashboard" },
+            properties: [{ name: "focusable", value: { value: true } }],
+          },
+          { backendDOMNodeId: 401, role: { value: "button" }, name: { value: "Filters" } },
+        ],
+      };
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("validateInput"))
+      return {
+        result: {
+          value: runInNewContext(`(${params.functionDeclaration}).call({nodeType:9}, action)`, {
+            action: params.arguments[0].value,
+          }),
+        },
+      };
+    return send(target, method, params);
+  };
+  const { observation } = (await f.request("open", "s1", { url: "https://example.com/" })).result;
+  const [document, button] = observation.elements;
+  assert.deepEqual(document.available_actions, ["press", "scroll"]);
+  assert.equal(button.available_actions, undefined);
+  const act = (type, options) =>
+    f.request("act", "s1", {
+      observation_id: observation.observation_id,
+      action: { type, element_ref: document.element_ref, ...options },
+      observe_after: false,
+    });
+  const rejected = await act("click");
+  assert.equal(rejected.status, "refused");
+  assert.match(rejected.error.message, /根节点/);
+  assert.equal((await act("press", { key: "Escape" })).status, "executed");
+});
+
 test("text references target glyph bounds rather than a mixed container's center", () => {
   const win = {
     innerWidth: 1000,
@@ -3716,7 +3847,7 @@ test("a zero-delta DOM scroll is refused as scroll_no_effect and keeps the task 
   assert.ok((await f.request("observe")).result.observation_id);
 });
 
-test("an oversized evaluate result reports a known failure and keeps the page open", async () => {
+test("evaluate accepts a bounded UTF-8 result and keeps the page open on excess bytes", async () => {
   const f = fixture();
   await f.request("open", "s1", { url: "https://example.com/" });
   const send = f.chrome.debugger.sendCommand;
@@ -3724,7 +3855,11 @@ test("an oversized evaluate result reports a known failure and keeps the page op
   f.chrome.debugger.sendCommand = async (target, method, params) => {
     if (method === "Runtime.evaluate" && params.expression === "huge") {
       runs++;
-      return { result: { value: "x".repeat(30000) } };
+      return { result: { value: "界".repeat(180000) } };
+    }
+    if (method === "Runtime.evaluate" && params.expression === "bounded") {
+      runs++;
+      return { result: { value: "界".repeat(30000) } };
     }
     if (method === "Runtime.evaluate" && params.expression === "small") {
       runs++;
@@ -3733,17 +3868,24 @@ test("an oversized evaluate result reports a known failure and keeps the page op
     return send(target, method, params);
   };
   assert.equal((await f.request("evaluate", "s1", { expression: "small" })).result.value.length, 100);
-  const huge = await f.request("evaluate", "s1", { expression: "huge" });
+  const legacy = await f.request("evaluate", "s1", { expression: "bounded" });
+  assert.equal(legacy.status, "failed");
+  assert.equal(legacy.error.code, "result_too_large");
+  assert.match(legacy.error.message, /24000 个 JSON 字符/);
+  const bounded = await f.request("evaluate", "s1", { expression: "bounded" }, true);
+  assert.equal(bounded.status, "executed");
+  assert.equal(bounded.result.value, "界".repeat(30000));
+  const huge = await f.request("evaluate", "s1", { expression: "huge" }, true);
   assert.equal(huge.status, "failed");
   assert.equal(huge.error.code, "result_too_large");
-  assert.match(huge.error.message, /24000.*page\.evaluate.*sdk\.extractTable/);
+  assert.match(huge.error.message, /524288 字节.*page\.read.*不要重放写操作/);
   assert.equal(huge.error.recovery.action, "browser_observe");
   assert.equal(huge.error.recovery.task_tab, "open");
   assert.equal(huge.error.cause, undefined, "The size check runs outside the uncertain-outcome conversion");
   assert.deepEqual(f.removed, []);
   assert.equal(f.tabs.has(2), true);
   assert.equal(f.bridge.tabs.tasks.size, 1);
-  assert.equal(runs, 2, "The oversized script is never replayed");
+  assert.equal(runs, 4, "An oversized result never replays the script");
   assert.ok((await f.request("observe")).result.observation_id);
 });
 
@@ -4122,4 +4264,151 @@ test("cancelling an in-flight child script stops only that page, even if the ren
   assert.deepEqual(f.removed, [3]);
   assert.equal((await f.request("state")).result.url, "https://parent.example/");
   await f.request("close");
+});
+
+test("only truncated direct navigation previews suggest one available main scope", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  let uncovered = true;
+  let barrier;
+  let mode = "unique";
+  let linkCount = 48;
+  let navigation;
+  const main = {
+    localName: "main",
+    checkVisibility: () => uncovered,
+    closest: () => barrier,
+    contains: () => false,
+  };
+  const secondMain = { ...main };
+  const dialog = { checkVisibility: () => true, matches: () => true };
+  const document = {
+    URL: "https://example.com/",
+    baseURI: "https://example.com/",
+    querySelectorAll: (selector) => (selector === "main" ? [main] : []),
+    body: {
+      innerText: "Short navigation and content",
+      querySelectorAll(selector) {
+        if (selector === 'main,[role="main"]') return mode === "multiple" ? [main, secondMain] : [main];
+        if (selector.startsWith("dialog:modal")) return mode === "modal" ? [dialog] : [];
+        return [];
+      },
+    },
+  };
+  main.ownerDocument = document;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: Array.from({ length: linkCount }, (_, index) => ({
+          backendDOMNodeId: index + 1,
+          role: { value: "link" },
+          name: { value: "Navigation link " + index },
+        })),
+      };
+    if (method === "Runtime.evaluate" && params.expression.includes("capturePageEvidence")) {
+      const value = runInNewContext(params.expression, {
+        document,
+        CSS: { escape: String },
+        performance: {
+          getEntriesByType: (type) => (type === "navigation" && navigation ? [navigation] : []),
+        },
+      });
+      return { result: { value } };
+    }
+    return send(target, method, params);
+  };
+  const open = async () =>
+    (await f.request("open", "s1", { url: "https://example.com/" })).result.observation;
+  const hinted = await open();
+  assert.equal(hinted.text, "Short navigation and content");
+  assert.equal(hinted.text_truncated, false);
+  assert.equal(hinted.elements_total, 48);
+  assert.equal(hinted.next_element_offset, hinted.elements_returned);
+  assert.match(hinted.next_step, /browser_observe with selector="main"/);
+  assert.ok(JSON.stringify(hinted).length <= 3200);
+  const plain = (await f.request("observe", "s1")).result;
+  assert.doesNotMatch(plain.next_step, /For the main content/);
+  for (const unavailable of ["multiple", "modal", "aria-hidden", "inert", "hidden"]) {
+    mode = unavailable;
+    barrier = ["inert", "aria-hidden"].includes(unavailable) ? main : null;
+    uncovered = unavailable !== "hidden";
+    const blocked = await open();
+    assert.equal(blocked.text, hinted.text);
+    assert.equal(blocked.next_element_offset, hinted.next_element_offset);
+    assert.deepEqual(blocked.elements, hinted.elements);
+    assert.doesNotMatch(blocked.next_step, /For the main content/);
+  }
+  uncovered = true;
+  mode = "unique";
+  linkCount = 2;
+  const complete = await open();
+  assert.equal(complete.next_element_offset, undefined);
+  assert.equal(complete.next_step, undefined);
+
+  linkCount = 48;
+  document.URL = "https://example.com/#details";
+  navigation = { name: "https://example.com/", responseStatus: 404 };
+  const error = await f.request("open", "s1", { url: document.URL });
+  assert.equal(error.result.navigation_state, "ready");
+  const errorPage = error.result.observation;
+  assert.equal(errorPage.document_http_status, 404);
+  assert.equal(errorPage.text, hinted.text);
+  assert.equal(errorPage.next_element_offset, hinted.next_element_offset);
+  assert.deepEqual(errorPage.elements, hinted.elements);
+  assert.match(errorPage.next_step, /element_offset=next_element_offset/);
+  assert.doesNotMatch(errorPage.next_step, /selector="main"/);
+  assert.ok(JSON.stringify(errorPage).length <= 3200);
+
+  navigation.responseStatus = 410;
+  const changed = (await f.request("open", "s1", { url: document.URL })).result.observation;
+  assert.equal(changed.document_http_status, 410);
+  assert.equal(changed.unchanged, false);
+  assert.equal((await f.request("observe", "s1")).result.document_http_status, undefined);
+
+  document.URL = "https://example.com/";
+  navigation = { name: "https://example.com/?old-route=1", responseStatus: 503 };
+  const previousRoute = await open();
+  assert.equal(previousRoute.document_http_status, undefined);
+  assert.match(previousRoute.next_step, /browser_observe with selector="main"/);
+
+  document.URL = "https://example.com/?stale-renderer=1";
+  navigation = { name: document.URL, responseStatus: 503 };
+  assert.equal((await open()).document_http_status, undefined);
+
+  document.URL = "https://example.com/";
+  navigation = { name: "https://example.com/", responseStatus: 200 };
+  const ok = await open();
+  assert.equal(ok.document_http_status, undefined);
+  assert.match(ok.next_step, /browser_observe with selector="main"/);
+});
+
+test("scoped observation pagination tells the caller to reuse its selector", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  const links = Array.from({ length: 90 }, (_, index) => ({
+    nodeId: "link-" + index,
+    backendDOMNodeId: index + 500,
+    role: { value: "link" },
+    name: { value: "Local link " + index },
+  }));
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.evaluate" && params.objectGroup?.startsWith("abridge-scope-"))
+      return { result: { objectId: "main" } };
+    if (method === "DOM.describeNode" && params.objectId === "main") return { node: { backendNodeId: 499 } };
+    if (method === "Accessibility.getPartialAXTree")
+      return {
+        nodes: [
+          { nodeId: "main", backendDOMNodeId: 499, childIds: links.map((link) => link.nodeId) },
+          ...links,
+        ],
+      };
+    if (method === "Runtime.callFunctionOn" && params.objectId === "main")
+      return { result: params.returnByValue ? { value: { text: "Main content" } } : {} };
+    return send(target, method, params);
+  };
+  const { result } = await f.request("observe", "s1", { selector: "main" });
+  assert.equal(result.elements_total, 90);
+  assert.equal(result.next_element_offset, result.elements_returned);
+  assert.match(result.next_step, /same selector and query and element_offset=next_element_offset/);
 });

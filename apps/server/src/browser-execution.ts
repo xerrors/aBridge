@@ -1,4 +1,5 @@
 import {
+  observationIdSchema,
   operationErrorSchema,
   type BrowserCompletedStep,
   type BrowserStepFailure,
@@ -46,6 +47,7 @@ interface Execution {
   deadlineMs: number;
   inFlightStep?: { operation_id: string; method: string };
   lastCompletedStep?: BrowserCompletedStep;
+  invalidatedObservationId?: string;
   operations: ExecutionOperations;
 }
 
@@ -183,7 +185,13 @@ export class BrowserExecutions {
     );
     void this.run(execution, sessionId, args)
       .then(
-        (result) => operations.complete("executed", result),
+        (result) =>
+          operations.complete("executed", {
+            ...result,
+            ...(execution.invalidatedObservationId
+              ? { invalidated_observation_id: execution.invalidatedObservationId }
+              : {}),
+          }),
         (error: unknown) => {
           if (!(error instanceof BrowserRuntimeError)) {
             operations.complete("outcome_unknown", undefined, {
@@ -338,6 +346,10 @@ export class BrowserExecutions {
     }
     execution.completedSteps++;
     const result = response.result;
+    if (object(result)) {
+      const invalidated = observationIdSchema.safeParse(result.invalidated_observation_id);
+      if (invalidated.success) execution.invalidatedObservationId = invalidated.data;
+    }
     const lastCompletedStep: BrowserCompletedStep = { operation_id: id, method: action };
     if (["act", "locate_act", "mouse", "keyboard"].includes(action) && object(result)) {
       if (result.input_dispatched === true) lastCompletedStep.input_dispatched = true;

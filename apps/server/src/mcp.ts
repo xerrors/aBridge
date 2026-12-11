@@ -353,13 +353,16 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
         stderr_offset: offset,
       })
       .strict(),
-    async (a) =>
-      commandOutputPage(
-        await control.waitOperation(agentConnection, a.operation_id, a.wait_seconds),
-        a.output_limit_chars,
-        a.stdout_offset,
-        a.stderr_offset,
-      ),
+    async (a) => {
+      const { tool, receipt } = await control.waitOperationWithTool(
+        agentConnection,
+        a.operation_id,
+        a.wait_seconds,
+      );
+      return tool.startsWith("browser_")
+        ? receipt
+        : commandOutputPage(receipt, a.output_limit_chars, a.stdout_offset, a.stderr_offset);
+    },
   );
   register(
     "operation_cancel",

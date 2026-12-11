@@ -516,6 +516,8 @@ export const browserLocateActSchema = z
   .strict();
 export const BROWSER_EXEC_MAX_MS = 120000;
 export const BROWSER_EVALUATE_DEFAULT_MS = 10000;
+export const BROWSER_EVALUATE_RESULT_BYTES = 512 * 1024;
+export const BROWSER_EXEC_VALUE_PREVIEW_CHARS = 24000;
 export const browserEvaluateSchema = z
   .object({
     frame_selector: z.string().min(1).max(2000).optional(),
@@ -766,6 +768,7 @@ export const deviceDispatchEnvelopeSchema = z
     session_id: z.string().min(1),
     tool: z.string(),
     arguments: z.record(z.string(), z.unknown()),
+    browser_eval_large_receipt: z.literal(true).optional(),
     expires_at: z.number().finite(),
   })
   .passthrough();

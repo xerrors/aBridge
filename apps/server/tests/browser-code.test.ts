@@ -11,6 +11,7 @@ import {
   browserReadSchema,
   browserEvaluateSchema,
   browserLocateActSchema,
+  type DeviceTool,
 } from "@abridge/protocol";
 import { contentResponse } from "../src/mcp.js";
 import { createServer } from "../src/server.js";
@@ -116,6 +117,7 @@ test("browser code shares session state, forwards steps, deduplicates and yields
     const dispatched = messages.filter((frame) => frame.type === "dispatch");
     assert.equal(dispatched.length, 1);
     assert.equal(dispatched[0]!.tool, "browser_read");
+    assert.equal(dispatched[0]!.browser_eval_large_receipt, undefined);
     assert.equal((dispatched[0]!.arguments as JsonObject).limit, 12000);
     const replay = await run(
       "state.count += 3; const result = await page.read(); return {count: state.count, text: result.text};",
@@ -198,15 +200,15 @@ test("browser code shares session state, forwards steps, deduplicates and yields
       60000,
     );
     assert.equal(timeouts.status, "executed", JSON.stringify(timeouts));
-    const [inherit, elapsed, short, nested] = messages
-      .filter((frame) => frame.type === "dispatch")
-      .slice(-4)
-      .map((frame) => {
-        const args = frame.arguments as JsonObject;
-        return (frame.tool === "browser_api" ? (args.params as JsonObject) : args).timeout_ms as number;
-      });
-    assert.ok(inherit! > 59000 && inherit! <= 60000);
-    assert.ok(elapsed! > 58500 && elapsed! <= inherit! - 90);
+    const evaluations = messages.filter((frame) => frame.type === "dispatch").slice(-4);
+    const [inherit, elapsed, short, nested] = evaluations.map((frame) => {
+      assert.equal(frame.browser_eval_large_receipt, true);
+      const args = frame.arguments as JsonObject;
+      return (frame.tool === "browser_api" ? (args.params as JsonObject) : args).timeout_ms as number;
+    });
+    // Leave up to one second for the page result to reach the caller.
+    assert.ok(inherit! > 58000 && inherit! <= 59000);
+    assert.ok(elapsed! > 57500 && elapsed! <= inherit! - 90);
     assert.equal(short, 3000);
     assert.equal(nested, 25000);
     const standalone = await server.control.execute(
@@ -217,6 +219,10 @@ test("browser code shares session state, forwards steps, deduplicates and yields
       "standalone-eval",
     );
     assert.equal(((standalone.result as JsonObject).received as JsonObject).timeout_ms, 10000);
+    assert.equal(
+      messages.filter((frame) => frame.type === "dispatch").at(-1)!.browser_eval_large_receipt,
+      undefined,
+    );
 
     const beforeClick = await run(
       "setTimeout(() => {}, 10); await page.locator('#save').click();",
@@ -576,6 +582,88 @@ test("browser conditions compose selector and text and frame scope stays explici
   ] as const) {
     assert.equal(schema.safeParse({ ...args, frame_selector: "iframe#report" }).success, true);
     assert.equal(schema.safeParse({ ...args, frame_selector: "" }).success, false);
+  }
+});
+
+test("browser_exec receives private main and child evaluations after their dispatch waits expire", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "abridge-evaluation-dispatch-"));
+  const store = new Store(join(directory, "server.db"));
+  let monotonicSeconds = 0;
+  const control = new ControlService(store, undefined, () => monotonicSeconds);
+  const value = "界".repeat(30000);
+  const completed: { id: string; tool: DeviceTool; receipt: OperationResponse }[] = [];
+  try {
+    const user = await store.createUser("evaluation-fixture", "evaluation-fixture-password");
+    const device = store.createDevice(user.id, "Evaluation browser", ["browser"], "browser");
+    const { agentConnection } = store.createAgentConnection(user.id, "Evaluation test", {
+      mode: "all",
+      capabilities: ["browser"],
+      overrides: [],
+    });
+    const ticket: DeviceConnection = await control.attachConnection(
+      device.key,
+      "browser",
+      { capabilities: { browser: true } },
+      {
+        async probe() {
+          return true;
+        },
+        async send(frame) {
+          if (frame.type !== "dispatch") return;
+          const args = frame.arguments as JsonObject;
+          let evaluation = args;
+          if (frame.tool === "browser_api") {
+            assert.equal(args.method, "evaluate");
+            assert.equal(args.page_id, "child");
+            evaluation = args.params as JsonObject;
+          } else {
+            assert.equal(frame.tool, "browser_evaluate");
+          }
+          assert.equal(frame.browser_eval_large_receipt, true);
+          assert.equal(evaluation.timeout_ms, 100);
+          const childId = frame.operation_id;
+          assert.ok(typeof childId === "string");
+          const publicWait = control.waitOperationWithTool(agentConnection, childId, 5);
+          await control.receive(ticket, {
+            type: "result",
+            connection_epoch: ticket.epoch,
+            operation_id: childId,
+            status: "executed",
+            result: { value, executed: true },
+          });
+          const { tool, receipt } = await publicWait;
+          assert.equal(tool, frame.tool);
+          completed.push({ id: childId, tool, receipt });
+          // The private receipt arrived before the send completed, but the remaining wait elapsed.
+          monotonicSeconds += 2;
+        },
+        async close() {},
+      },
+    );
+    const session = await control.openSession(agentConnection, device.device.id, ["browser"]);
+    for (const target of ["page", 'browser.page("child")']) {
+      const result = await control.execute(agentConnection, session.id, "browser_exec", {
+        code: `const value = await ${target}.evaluate("fixture", null, {timeout_ms: 100}); return value.length;`,
+        timeout_ms: 10000,
+      });
+      assert.equal(result.status, "executed", JSON.stringify(result));
+      assert.equal((result.result as JsonObject).value, value.length);
+    }
+    assert.deepEqual(
+      completed.map(({ tool }) => tool),
+      ["browser_evaluate", "browser_api"],
+    );
+    for (const { id, receipt: publicReceipt } of completed) {
+      for (const receipt of [publicReceipt, control.operationStatus(agentConnection, id)]) {
+        assert.equal(receipt.status, "executed");
+        assert.equal(receipt.result_available, false);
+        assert.equal(receipt.result, undefined);
+      }
+    }
+  } finally {
+    await control.shutdown();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

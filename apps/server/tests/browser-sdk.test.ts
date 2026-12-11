@@ -669,6 +669,7 @@ test("help names awaited url, title, body text, and $$eval", async (t) => {
   assert.doesNotMatch(locatorHelp, /already expired/);
   assert.match(locatorHelp, /observation/);
   const evaluateHelp = String((await run('return help("page.evaluate")')).value);
+  assert.match(evaluateHelp, /Page replies allow 512 KiB of UTF-8 JSON\./);
   assert.match(evaluateHelp, /drop observation references/);
   assert.match(evaluateHelp, /page\.locator\(css\)\.count\(\)/);
   const intro = String((await run("return help()")).value);
@@ -681,6 +682,7 @@ test("help names awaited url, title, body text, and $$eval", async (t) => {
   const sleepHelp = String((await run('return help("page.sleep")')).value);
   assert.match(sleepHelp, /page\.wait/);
   const keptHelp = String((await run('return help("sdk.keep")')).value);
+  assert.match(keptHelp, /within the 512 KiB UTF-8 JSON transfer limit\./);
   assert.match(keptHelp, /globalThis/);
   assert.match(keptHelp, /400000/);
   assert.doesNotMatch(keptHelp, /\bcomplete\b/);

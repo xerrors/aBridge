@@ -28,7 +28,7 @@ export function commandOutputPage(
   limit = 6000,
   stdoutOffset = 0,
   stderrOffset = 0,
-): JsonObject {
+): OperationResponse {
   if (
     !Number.isInteger(limit) ||
     limit < 1024 ||
@@ -67,9 +67,9 @@ export function commandOutputPage(
     const complete = { ...common, output_truncated: false, capture_truncated: captureTruncated };
     if (jsonLength(complete) <= limit) return complete;
   }
-  const page = (stdout: string, stderr: string): JsonObject => {
+  const page = (stdout: string, stderr: string): OperationResponse => {
     const chunks = { stdout, stderr };
-    const result: JsonObject = {
+    const result: OperationResponse = {
       ...common,
       [key]: { ...source, ...chunks },
       output_offsets: { stdout_offset: starts.stdout, stderr_offset: starts.stderr },

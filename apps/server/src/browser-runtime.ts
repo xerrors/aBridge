@@ -1,4 +1,5 @@
 import {
+  BROWSER_EXEC_VALUE_PREVIEW_CHARS,
   browserStepFailureSchema,
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_BYTES,
@@ -20,7 +21,6 @@ type Image = { image_base64: string; mime_type: string };
 type BrowserCall = (method: string, args: JsonObject) => Promise<unknown>;
 const MAX_BYTES = 1024 * 1024;
 const MAX_STEPS = 1000;
-const PREVIEW_CHARS = 24000;
 // Running snapshots only. The terminal result still keeps its own log buffer.
 const LIVE_LOG_LINES = 8;
 const LIVE_LOG_CHARS = 800;
@@ -324,7 +324,7 @@ class Invocation {
           // One extra character distinguishes a full result from a preview without copying large strings to Node.
           `(async () => {
             const value = await (async () => {${code}\n})();
-            return (JSON.stringify(value) ?? "null").slice(0, ${PREVIEW_CHARS + 1});
+            return (JSON.stringify(value) ?? "null").slice(0, ${BROWSER_EXEC_VALUE_PREVIEW_CHARS + 1});
           })()`,
           "browser-exec.js",
         ),
@@ -384,9 +384,13 @@ class Invocation {
             throw new Error("Await every browser operation before returning");
           return {
             ...this.result(),
-            ...(json.length <= PREVIEW_CHARS
+            ...(json.length <= BROWSER_EXEC_VALUE_PREVIEW_CHARS
               ? { value: JSON.parse(json) as unknown }
-              : { value: null, value_truncated: true, value_preview: json.slice(0, PREVIEW_CHARS) }),
+              : {
+                  value: null,
+                  value_truncated: true,
+                  value_preview: json.slice(0, BROWSER_EXEC_VALUE_PREVIEW_CHARS),
+                }),
           };
         }
         if (vm.runtime.hasPendingJob()) await yieldToHost();
