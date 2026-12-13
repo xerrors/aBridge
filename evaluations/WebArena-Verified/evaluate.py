@@ -80,6 +80,15 @@ def report(manifest, run_path):
         summary[backend] = summarize(outcomes.values())
         if summary[backend] != data["summary"]:
             raise ValueError(f"Incorrect {backend} summary")
+        if "peak_cny_per_million_tokens" in run:
+            rates = run["peak_cny_per_million_tokens"]
+            metrics = data["metrics"]
+            fields = ("cache_read_tokens", "input_tokens", "output_tokens")
+            if sum(metrics[k] for k in fields) != metrics["total_tokens"]:
+                raise ValueError(f"Incorrect {backend} token total")
+            cost = sum(metrics[k] * rates[k] for k in fields) / 1_000_000
+            summary[backend]["total_tokens"] = metrics["total_tokens"]
+            summary[backend]["estimated_peak_cost_cny"] = round(cost, 2)
     return summary
 
 
@@ -119,7 +128,7 @@ def grade(manifest, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
-    verify = subparsers.add_parser("report", help="Check the task scope and recalculate result counts")
+    verify = subparsers.add_parser("report", help="Verify results and estimate cost when rates are provided")
     verify.add_argument("run", type=Path, nargs="?", default=MANIFEST.parent / "results/2026-12-13.json")
     scorer = subparsers.add_parser("grade", help="Run the pinned upstream scorer on local artifacts")
     scorer.add_argument("--task-id", type=int, required=True)

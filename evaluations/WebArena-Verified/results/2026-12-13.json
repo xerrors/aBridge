@@ -9,6 +9,11 @@
   "scorer_revision": "6473f72db5dcefc97b5725b59e734504edc28a21",
   "scorer_checksum": "35c3385b1db4b3378657589f95f50defd4234bd36e5b93d44733fd561b01db4e",
   "model": "deepseek-v4.1-flash",
+  "peak_cny_per_million_tokens": {
+    "cache_read_tokens": 0.04,
+    "input_tokens": 2,
+    "output_tokens": 8
+  },
   "backends": {
     "abridge": {
       "product_commit": "4d704ba0a00ff6e600fad97810cfa8116d10c1db",
