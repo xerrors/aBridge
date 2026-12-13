@@ -19,23 +19,50 @@ const keys: Record<string, number> = {
   PageDown: 34,
   Space: 32,
 };
+
+const control = 2;
+const shift = 8;
+const chords = new Map<
+  string,
+  { key: string; code: string; windowsVirtualKeyCode: number; modifiers: number; command?: string }
+>([
+  [
+    "control+a",
+    { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: control, command: "selectAll" },
+  ],
+  [
+    "control+home",
+    {
+      key: "Home",
+      code: "Home",
+      windowsVirtualKeyCode: keys.Home,
+      modifiers: control,
+      command: "moveToBeginningOfDocument",
+    },
+  ],
+  ["shift+home", { key: "Home", code: "Home", windowsVirtualKeyCode: keys.Home, modifiers: shift }],
+  ["shift+end", { key: "End", code: "End", windowsVirtualKeyCode: keys.End, modifiers: shift }],
+]);
+
 export function keyPayload(key: string) {
+  const chord = chords.get(key.toLowerCase().replace(/^ctrl\+/, "control+"));
+  if (chord) {
+    const { command, ...event } = chord;
+    return { event, down: { type: "rawKeyDown", ...(command ? { commands: [command] } : {}) } };
+  }
   if (!Object.hasOwn(keys, key) && key.length !== 1) throw fail("invalid_action", "不支持的按键");
-  return {
+  const event = {
     key: key === "Space" ? " " : key,
     windowsVirtualKeyCode: keys[key] ?? key.toUpperCase().charCodeAt(0),
   };
+  return { event, down: { type: "keyDown", ...(event.key.length === 1 ? { text: event.key } : {}) } };
 }
 export async function pressKey(send: SendCommand, page: TaskTab, key: string) {
-  const payload = keyPayload(key);
+  const { event, down } = keyPayload(key);
   try {
-    await send(page, "Input.dispatchKeyEvent", {
-      type: "keyDown",
-      ...payload,
-      ...(payload.key.length === 1 ? { text: payload.key } : {}),
-    });
+    await send(page, "Input.dispatchKeyEvent", { ...event, ...down });
   } finally {
-    await send(page, "Input.dispatchKeyEvent", { type: "keyUp", ...payload });
+    await send(page, "Input.dispatchKeyEvent", { type: "keyUp", ...event });
   }
 }
 
@@ -47,6 +74,7 @@ export async function sendInput(
 ) {
   const perform = prepareInput(send, page, method, params);
   page.observation = null;
+  delete page.observationBaseline;
   page.openedTabs = undefined;
   page.capturingTabs = true;
   try {

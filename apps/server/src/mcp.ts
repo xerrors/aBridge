@@ -122,6 +122,7 @@ export function contentResponse(
 export const browserExecDescription = [
   'help() lists calls. Example: help("page.read"). Run JavaScript through the browser SDK on the task tab. Return a result with return await page.info().',
   "QuickJS globalThis survives calls and navigation. Save original rows with globalThis.raw = sdk.keep(rows). DOM and fetch run inside page.evaluate(fn, arg). Pass data as one JSON argument.",
+  "Wait with await page.wait({selector:'#ready'}). For a delay use await page.sleep(ms) (0–10000), since QuickJS has no setTimeout.",
   "timeout_ms is the execution budget (default 20000, max 120000). Page evaluation inherits the remaining time and can set a shorter timeout.",
   "wait_seconds limits this wait only. Use operation_status for pending work. Check failed_step or last_completed_step and inspect the page before repeating input.",
 ].join(" ");
@@ -266,19 +267,19 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "browser_open",
-    "Navigate the main task tab and return a preview with usable refs. For more, use browser_observe with a query or element_offset. Wait for late content with browser_wait.",
+    "Navigate the main task tab and return a preview with usable refs. Use element.region and regions to distinguish similar controls. For more, use browser_observe. Wait for late content with browser_wait.",
     browserOpenSchema.safeExtend(base),
     (a, signal) => exec("browser_open", a, signal),
   );
   register(
     "browser_observe",
-    "Read text and controls in the current tab or selector. query matches any supplied substring in the scanned region. For more controls pass next_element_offset as element_offset. Refs expire after 60s or action/navigation. text_truncated covers the excerpt, scan.text_limited the scan. Access opened_tabs via browser.page(id).",
+    "Get a fresh snapshot of text, regions and controls in the current tab or selector. query matches any supplied substring. Follow element.region through regions[].parent for context. If next_element_offset is present, pass it as element_offset with the same selector and query. Refs expire after 60s or action/navigation. text_truncated covers the excerpt, scan.text_limited the scan. Access opened_tabs via browser.page(id).",
     browserObserveSchema.safeExtend(base),
     (a, signal) => exec("browser_observe", a, signal),
   );
   register(
     "browser_act",
-    "Act on an observation ref. input_dispatched reports delivery. On a form, inspect form.event and verify a result outside the draft (e.g. a saved record). invalid identifies a rejected field. submit alone does not confirm acceptance. observe_after=false skips the preview.",
+    'Act on a current element_ref. Always use the latest observation_id and refs. Changes omit body text and may show only some controls. Before submitting check task-relevant fields. value="" means blank, omitted value is unknown. Use browser_read mode=fields or browser_observe as needed. input_dispatched and form.event report delivery and validation. Confirm a saved result outside the draft. observe_after=false skips the preview.',
     browserActSchema.safeExtend(base),
     (a, signal) => exec("browser_act", a, signal),
   );
@@ -290,7 +291,7 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "browser_wait",
-    "Wait for a selector or text. With both, text must match inside that element. On timeout inspect the target before acting again.",
+    "Requires selector or text. With both, text must match inside that element. timeout_ms limits the wait. For a fixed delay use browser_exec with await page.sleep(ms) (0–10000).",
     browserWaitSchema.safeExtend(base),
     (a, signal) => exec("browser_wait", a, signal),
   );

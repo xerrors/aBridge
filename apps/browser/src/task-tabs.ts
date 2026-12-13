@@ -1,9 +1,18 @@
 /** Owns task tabs, debugger connections and cleanup across asynchronous browser events. */
 import { BrowserCdp } from "./cdp.js";
 import type { OperationError } from "@abridge/protocol";
+import type { SemanticBaseline } from "./semantic.js";
 import { fail, errorDetails } from "./types.js";
 interface AXValue {
-  sources?: { attribute?: string; superseded?: boolean; value?: { value?: unknown } }[];
+  relatedNodes?: { backendDOMNodeId?: number }[];
+  sources?: {
+    attribute?: string;
+    nativeSource?: string;
+    superseded?: boolean;
+    value?: AXValue;
+    nativeSourceValue?: AXValue;
+    attributeValue?: AXValue;
+  }[];
   value?: unknown;
 }
 export interface AXNode {
@@ -26,7 +35,16 @@ export interface CdpResults {
     result?: { value?: unknown; objectId?: string };
     exceptionDetails?: unknown;
   };
-  "DOM.describeNode": { node?: { attributes?: string[]; backendNodeId?: number; frameId?: string } };
+  "DOM.describeNode": {
+    node?: {
+      attributes?: string[];
+      backendNodeId?: number;
+      frameId?: string;
+      localName?: string;
+      nodeName?: string;
+      nodeType?: number;
+    };
+  };
   "DOM.getDocument": { root: { nodeId: number } };
   "DOM.querySelectorAll": { nodeIds: number[] };
   "DOM.resolveNode": { object?: { objectId?: string } };
@@ -44,10 +62,14 @@ export interface CdpResults {
 }
 interface Observation {
   id: string;
-  refs: Map<string, number>;
+  refs: Map<string, ObservedTarget>;
   revision: number;
   expires: number;
   url: string;
+}
+export interface ObservedTarget {
+  backendNodeId: number;
+  signature?: string | null;
 }
 interface AttachAttempt {
   promise: Promise<void>;
@@ -105,7 +127,12 @@ export interface TaskTab {
   };
   denied?: boolean;
   dialog?: { type: string; message: string; defaultPrompt?: string };
-  lastObservation?: { url: string; digest: string };
+  observationBaseline?: {
+    state: SemanticBaseline;
+    revision: number;
+    url: string;
+    expires: number;
+  };
   creation?: Promise<void>;
   closing?: Promise<void>;
   attachAttempt?: AttachAttempt | null;
@@ -238,6 +265,7 @@ export class TaskTabs {
               reason: change.url ? "页面地址已变化" : "页面开始重新加载",
             };
           session.observation = null;
+          delete session.observationBaseline;
           session.revision++;
           if (change.url && change.url !== "about:blank") {
             try {
@@ -261,6 +289,7 @@ export class TaskTabs {
       for (const [key, session] of this.taskRecords)
         if (session.tabId === id) {
           this.taskRecords.delete(key);
+          delete session.observationBaseline;
           this.interrupt(session, fail("session_closed", "任务页已关闭"));
         }
     };
@@ -276,6 +305,7 @@ export class TaskTabs {
           session.attached = false;
           delete session.dialog;
           session.observation = null;
+          delete session.observationBaseline;
           session.revision++;
           this.interrupt(session, fail("stale_observation", "调试连接已断开，请重新观察"));
         }
@@ -291,8 +321,17 @@ export class TaskTabs {
             executionContextId?: number;
           }
         | undefined;
-      if (method === "Runtime.executionContextsCleared") this.contexts.delete(source.tabId);
-      else if (method === "Runtime.executionContextCreated") {
+      if (method === "Page.frameNavigated" || method === "Runtime.executionContextsCleared") {
+        if (method === "Runtime.executionContextsCleared") this.contexts.delete(source.tabId);
+        for (const session of this.taskRecords.values()) {
+          if (session.tabId !== source.tabId) continue;
+          if (session.observation)
+            session.invalidatedObservation = { id: session.observation.id, reason: "文档版本已变化" };
+          session.observation = null;
+          delete session.observationBaseline;
+          session.revision++;
+        }
+      } else if (method === "Runtime.executionContextCreated") {
         const context = data?.context;
         if (context?.auxData?.isDefault && context.auxData.frameId && typeof context.id === "number") {
           let contexts = this.contexts.get(source.tabId);
@@ -316,6 +355,7 @@ export class TaskTabs {
           };
           // A modal dialog means the document is no longer what the model observed.
           session.observation = null;
+          delete session.observationBaseline;
           session.revision++;
         }
       } else if (method === "Page.javascriptDialogClosed") {
@@ -693,6 +733,7 @@ export class TaskTabs {
           reason: "页面已开始导航",
         };
       session.observation = null;
+      delete session.observationBaseline;
       session.revision++;
       session.denied = false;
       session.blank = false;
@@ -792,6 +833,7 @@ export class TaskTabs {
     this.taskRecords.delete(id);
     if (session.tabId !== null) this.cdp.forget(session.tabId);
     session.observation = null;
+    delete session.observationBaseline;
     this.interrupt(session, fail("session_closed", "任务页已关闭"));
     this.closingTasks.set(id, session);
     session.closing = Promise.resolve()

@@ -1,5 +1,11 @@
 import { browserApiSchema } from "./browser-api.js";
 export * from "./browser-api.js";
+export type {
+  BrowserObservation,
+  BrowserObservationView,
+  BrowserRegion,
+  BrowserElement,
+} from "./browser-observation.js";
 import { portable } from "./portable.js";
 /** Shared wire contract. Product implementations consume these definitions. */
 import { z } from "zod";
@@ -434,7 +440,13 @@ const browserSelectSchema = z
   .object({
     type: z.literal("select"),
     element_ref: elementRefSchema,
-    values: z.array(z.string().max(60000)).min(1).max(100),
+    values: z
+      .array(z.string().max(60000))
+      .min(1)
+      .max(100)
+      .describe(
+        "Native SELECT option values. Labels can differ. For custom menus click the control and its option.",
+      ),
   })
   .strict();
 const browserScrollSchema = z
@@ -484,7 +496,10 @@ export const browserWaitSchema = z
     timeout_ms: z.number().int().min(0).max(20000).default(10000),
   })
   .strict()
-  .refine((a) => Boolean(a.selector) || Boolean(a.text), "Use selector or text")
+  .refine(
+    (a) => Boolean(a.selector) || Boolean(a.text),
+    "Provide selector or text to wait for. timeout_ms is only a deadline.",
+  )
   .refine(
     (a) => a.state !== "value" || (a.selector !== undefined && a.value !== undefined),
     "Value wait requires selector and value",

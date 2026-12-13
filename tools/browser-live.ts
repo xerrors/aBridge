@@ -39,19 +39,41 @@ const {BrowserRuntime}=await import(${JSON.stringify(join(temporary, "runtime.mj
 const assert=(await import('node:assert/strict')).default;
 const task=await taskSpace('aBridge browser execution acceptance');
 console.log(JSON.stringify({taskSpaceId:task.spaceId}));
-const pages=new Map();let next=1;let initialPage=(await task.pages())[0];
+const pages=new Map(),tabMetadata=new Map(),dialogTabs=new Set();
+let next=1;let initialPage=(await task.pages())[0];
 const event=()=>({listeners:[],addListener(f){this.listeners.push(f)},removeListener(f){this.listeners=this.listeners.filter(x=>x!==f)},emit(...a){for(const f of this.listeners)f(...a)}});
 const updates=event(),removed=event(),cdpEvents=event();
+// Ego buffers debugger events. Deliver committed navigations before reporting a completed update.
+async function drain(tabId){for(const e of await pages.get(tabId).events()){
+ if(e.method==='Page.javascriptDialogOpening')dialogTabs.add(tabId);
+ if(e.method==='Page.javascriptDialogClosed')dialogTabs.delete(tabId);
+ cdpEvents.emit({tabId},e.method,e.params);
+}}
 const chrome={tabs:{onUpdated:updates,onRemoved:removed,
 async create({url}){const id=next++,p=initialPage??await task.newPage();initialPage=undefined;pages.set(id,p);await p.goto(url);return {id,url,status:'complete'}},
-async get(id){const p=pages.get(id);if(!p)throw Error('Missing tab');return {id,url:await p.url(),title:await p.title(),status:'complete'}},
-async update(id,{url}){updates.emit(id,{status:'loading',url});await pages.get(id).goto(url);return this.get(id)},
-async remove(id){await pages.get(id).close();pages.delete(id);removed.emit(id)}},
-debugger:{onDetach:event(),onEvent:cdpEvents,async attach(){},async detach(){},async sendCommand({tabId},method,params){const p=pages.get(tabId);const result=await p.cdp(method,params);for(const e of await p.events())cdpEvents.emit({tabId},e.method,e.params);return result}}};
+async get(id){const p=pages.get(id);if(!p)throw Error('Missing tab');if(dialogTabs.has(id)&&tabMetadata.has(id))return tabMetadata.get(id);
+ const {url,title}=await p.info();const meta={id,url,title,status:'complete'};tabMetadata.set(id,meta);return meta},
+async update(id,{url}){updates.emit(id,{status:'loading',url});await pages.get(id).goto(url);await drain(id);return this.get(id)},
+async remove(id){await pages.get(id).close();pages.delete(id);tabMetadata.delete(id);dialogTabs.delete(id);removed.emit(id)}},
+debugger:{onDetach:event(),onEvent:cdpEvents,async attach(){},async detach(){},async sendCommand({tabId},method,params){const result=await pages.get(tabId).cdp(method,params);await drain(tabId);return result}}};
 const bridge=new BrowserBridge(chrome),runtime=new BrowserRuntime();const keepAlive=setInterval(()=>{},1000);
 let request=0;async function call(method,params={}){const r=await bridge.dispatch({id:'live-'+(++request),method,session_id:'live',params});if(r.error)throw Object.assign(Error(r.error.message),{code:r.error.code});return r.result}
 try {
  await call('open',{url:${JSON.stringify(fixture.url)}});
+ const draft=await call('observe',{selector:'#draft'});
+ assert.equal(draft.elements.find(e=>e.name==='Draft URL')?.value,'');
+ assert.equal(draft.elements.find(e=>e.name==='Draft password')?.value,undefined);
+ assert.notEqual(draft.elements.find(e=>e.name==='Draft name')?.value,'');
+ console.log('PASS known blank fields and protected or populated values');
+ for (const [method,params] of [['observe',{}],['read',{mode:'fields'}]]) {
+   await assert.rejects(call(method,{...params,selector:'#name,#qty'}),error=>
+     error.code==='target_not_unique' && error.message.includes('"#name"') && error.message.includes('"#qty"'));
+ }
+ assert.equal((await call('read',{mode:'fields',selector:'#name'})).fields[0].id,'name');
+ await assert.rejects(call('locate_act',{selector:'#city',action:{type:'select',values:['Beijing']}}),
+   error=>error.code==='invalid_action' && error.message.includes('value="bj"'));
+ assert.equal((await call('read',{mode:'fields',selector:'#city'})).fields[0].selected_options[0].value,'sh');
+ console.log('PASS unique scope hints and native select refusal without mutation');
  const result=await runtime.run('live',
   "for(let i=0;i<3;i++){await page.locator('#name').fill('Item '+i);await page.locator('#qty').fill(String(i+1));await page.locator('#city').select(['bj']);await page.locator('#save').click();await page.wait({selector:'#status',text:'Saved '+(i+1)});}state.count=3;return await page.evaluate('window.rows');",
   call,new AbortController().signal);
@@ -84,6 +106,17 @@ try {
  assert.deepEqual(childData.value,{values:[12,15],count:1});console.log('PASS child page and main page isolation');
  const nav=await run("const receipt=await page.goto((await page.info()).url);return {snapshot:'observation_id' in receipt,prices:await prices(page)};");
  assert.deepEqual(nav.value,{snapshot:false,prices:[12,15]});console.log('PASS navigation without a full observation');
+ await run("await page.evaluate(() => { setTimeout(() => { confirm('Leave the draft?'); }, 50); });");
+ const until=Date.now()+2000;let dialog;
+ while(!dialog && Date.now()<until){
+   await new Promise(resolve=>setTimeout(resolve,50));
+   await drain(1);dialog=(await call('state')).dialog;
+ }
+ assert.equal(dialog?.type,'confirm');
+ assert.equal(dialog?.message,'Leave the draft?');
+ assert.equal((await call('close')).closed,true);
+ assert.equal(pages.has(1),false);
+ console.log('PASS task state and session closure with a dialog open');
  await bridge.stop();await runtime.closeAll();clearInterval(keepAlive);console.log('ALL LIVE TASKS PASSED');
 }catch(error){await bridge.stop();await runtime.closeAll();clearInterval(keepAlive);console.log('LIVE FAILURE '+error.stack);throw error}
 `;

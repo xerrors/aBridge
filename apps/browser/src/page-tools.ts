@@ -1,5 +1,6 @@
 /** Bounded, read-only discovery of visible pointer affordances absent from semantic AX controls. */
-export function capturePointerTargets(root: Element = document.body) {
+export function capturePointerTargets(root: Element = document.body, afterScroll = false) {
+  const visible: Element[] = [];
   const targets: HTMLElement[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let scanned = 0,
@@ -11,7 +12,17 @@ export function capturePointerTargets(root: Element = document.body) {
     }
     const el = walker.currentNode as HTMLElement;
     if (["SCRIPT", "STYLE", "NOSCRIPT", "IFRAME", "CANVAS", "OBJECT", "EMBED"].includes(el.tagName)) continue;
-    if (el.closest("button,a,input,select,textarea,[role='button'],[role='link']")) continue;
+    const control = el.closest("button,a,input,select,textarea,[role='button'],[role='link']");
+    if (control) {
+      if (afterScroll && control === el && visible.length < 12) {
+        const rect = el.getBoundingClientRect();
+        const x = rect.left + rect.width / 2,
+          y = rect.top + rect.height / 2;
+        const hit = rect.width && rect.height && document.elementFromPoint(x, y);
+        if (hit && el.contains(hit)) visible.push(el);
+      }
+      continue;
+    }
     const style = getComputedStyle(el);
     if (
       style.cursor !== "pointer" ||
@@ -50,7 +61,7 @@ export function capturePointerTargets(root: Element = document.body) {
     }
     targets.push(el);
   }
-  return { targets, truncated };
+  return { targets, truncated, ...(visible.length ? { visible } : {}) };
 }
 /** Metadata is read from the same element handle later bound to the action reference. */
 export function pointerTargetDetails(this: HTMLElement) {
@@ -119,7 +130,14 @@ export function hitsInputTarget(element: Element, x: number, y: number, exact: b
   for (;;) {
     const root = (expected.getRootNode?.() ?? doc) as Document | ShadowRoot;
     const hit = root.elementFromPoint(x, y);
-    if (!hit || (hit !== expected && (exact || !expected.contains(hit)))) return false;
+    // Styled checkboxes and radios can put their own label over the native control.
+    // Accept only the label itself, never a link or another descendant inside it.
+    const ownLabel =
+      !exact &&
+      hit?.localName === "label" &&
+      (hit as HTMLLabelElement).control === expected &&
+      expected.matches('input[type="checkbox"],input[type="radio"]');
+    if (!hit || (hit !== expected && !ownLabel && (exact || !expected.contains(hit)))) return false;
     if (root === doc) return true;
     const host = (root as ShadowRoot).host;
     if (!host || host.ownerDocument !== doc) return false;
@@ -194,10 +212,34 @@ export function validateInput(
       // A point can be inside the page viewport but outside a nested scrollport.
       // Let native preparation reveal that original target, then perform its final hit test.
       const canReveal = ["click", "fill", "hover", "press"].includes(action);
-      for (let parent = canReveal ? element.parentElement : null; parent; parent = parent.parentElement) {
+      const distance = 64;
+      const page = action === "fill" ? doc.scrollingElement : null;
+      let scrollsPage =
+        !!page &&
+        page.scrollTop >= distance &&
+        y + distance < win.innerHeight &&
+        win === win.top &&
+        /^(INPUT|TEXTAREA)$/.test(element.tagName) &&
+        element.getRootNode?.() === doc &&
+        !element.matches(":disabled") &&
+        page.contains(element);
+      for (
+        let parent = scrollsPage ? element : canReveal ? element.parentElement : null;
+        parent;
+        parent = parent.parentElement
+      ) {
         const style = win.getComputedStyle(parent);
+        const scrollsY = /^(auto|scroll|overlay)$/.test(style.overflowY);
+        // This same reference must scroll the page and move the field.
+        if (
+          scrollsPage &&
+          parent !== page &&
+          (/^(fixed|sticky)$/.test(style.position) || (scrollsY && parent.scrollHeight > parent.clientHeight))
+        )
+          scrollsPage = false;
+        if (parent === element) continue;
         const clipsX = /^(auto|scroll|hidden|overlay)$/.test(style.overflowX);
-        const clipsY = /^(auto|scroll|hidden|overlay)$/.test(style.overflowY);
+        const clipsY = scrollsY || style.overflowY === "hidden";
         if (!clipsX && !clipsY) continue;
         if (style.transform && style.transform !== "none") return null;
         const p = parent.getBoundingClientRect();
@@ -209,7 +251,52 @@ export function validateInput(
         )
           return null;
       }
-      return "目标被覆盖，未执行输入；请先处理覆盖层并重新观察";
+      const obscured = "目标被覆盖，未执行输入；请先处理覆盖层并重新观察";
+      if (!scrollsPage) return obscured;
+      const hits = doc.elementsFromPoint(x, y);
+      const index = hits.indexOf(element);
+      if (index <= 0) return obscured;
+      const covering = hits.slice(0, index);
+      const header = covering.find(
+        (hit) => hit.matches('header,[role="banner"]') && win.getComputedStyle(hit).position === "fixed",
+      );
+      const overlay =
+        'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[popover]';
+      if (!header || !covering.every((hit) => header.contains(hit) && !hit.closest(overlay))) return obscured;
+      const bounds = header.getBoundingClientRect();
+      if (
+        bounds.left > 0 ||
+        bounds.right < doc.documentElement.clientWidth ||
+        bounds.top > 0 ||
+        bounds.height > 96 ||
+        bounds.bottom <= y ||
+        bounds.bottom >= y + distance
+      )
+        return obscured;
+      // A fixed header can still move with the document if an ancestor sets its containing block.
+      for (let parent = header.parentElement; parent; parent = parent.parentElement) {
+        const style = win.getComputedStyle(parent);
+        const effects = [
+          style.transform,
+          style.translate,
+          style.rotate,
+          style.scale,
+          style.perspective,
+          style.offsetPath,
+          style.filter,
+          style.backdropFilter,
+        ];
+        if (
+          effects.some((value) => value && value !== "none") ||
+          style.transformStyle === "preserve-3d" ||
+          /\b(layout|paint|strict|content)\b/.test(style.contain) ||
+          (style.contentVisibility && style.contentVisibility !== "visible") ||
+          (style.willChange && style.willChange !== "auto") ||
+          (style.containerType && style.containerType !== "normal")
+        )
+          return obscured;
+      }
+      return `固定页眉挡住输入框，未填充。有原引用时用 browser_act scroll（delta_y: -${distance}），用回执的新引用重试 fill。找不到目标时调用 browser_observe。`;
     }
   }
   return null;
@@ -280,9 +367,24 @@ export function validateSelect(this: Node, values: string[]): string | null {
   if (!element.isConnected) return "下拉控件已离开页面，请重新观察";
   if (element.matches(":disabled") || element.closest("[inert]")) return "下拉控件已禁用";
   if (!element.multiple && values.length !== 1) return "单选控件必须提供一个选项值";
-  for (const value of values)
-    if (![...element.options].some((option) => option.value === value && !option.matches(":disabled")))
-      return "选项不存在或已禁用，请重新观察并选择有效选项值";
+  const options = Array.from(element.options);
+  for (const value of values) {
+    if (options.some((option) => option.value === value && !option.matches(":disabled"))) continue;
+    // A label can help the caller correct its input, but never authorizes a different value.
+    const label = value.trim().toLowerCase();
+    const matches = options.filter((option) => label && option.label?.trim().toLowerCase() === label);
+    const candidate = matches[0];
+    if (
+      matches.length === 1 &&
+      candidate &&
+      !candidate.matches(":disabled") &&
+      !candidate.hidden &&
+      candidate.value.length <= 80 &&
+      !options.some((option) => option.value === value)
+    )
+      return `select 需要选项值。匹配的标签 ${JSON.stringify(candidate.label.slice(0, 80))} 对应 value=${JSON.stringify(candidate.value)}，请核对后重试`;
+    return "选项不存在或已禁用，请重新观察并选择有效选项值";
+  }
   return null;
 }
 export function selectValues(this: HTMLSelectElement, values: string[]) {
@@ -342,8 +444,24 @@ export function capturePageEvidence(
   const host = this;
   const scoped = !!host && typeof host.isConnected === "boolean";
   if (scoped && host && !host.isConnected) return null;
-  const text = scoped && host ? host.innerText || "" : document.body?.innerText || "";
+  let text = scoped && host ? host.innerText || "" : document.body?.innerText || "";
   const root = scoped && host ? host : document.body;
+  let maskedFields = false;
+  let textOmitted = false;
+  // A CSS-masked input can still have a real value in the AX tree. The DOM read
+  // only reports the presence of masking and never returns a protected value.
+  if (root && typeof root.querySelectorAll === "function" && document.defaultView) {
+    const selector = 'input:not([type="password"],[type="hidden"]),textarea,[contenteditable]';
+    const inputs = Array.from(root.querySelectorAll<HTMLElement>(selector));
+    if (root.matches(selector)) inputs.unshift(root);
+    for (const input of inputs) {
+      const mask = document.defaultView.getComputedStyle(input).getPropertyValue("-webkit-text-security");
+      if (!mask || mask === "none") continue;
+      maskedFields = true;
+      if (input.tagName !== "INPUT") textOmitted = true;
+    }
+    if (textOmitted) text = "";
+  }
   let documentHttpError: { url: string; status: number } | undefined;
   if (!scoped && suggestMainScope) {
     try {
@@ -389,11 +507,13 @@ export function capturePageEvidence(
   }
   const evidence = {
     text: text.slice(0, limit),
-    truncated: text.length > limit,
+    truncated: textOmitted || text.length > limit,
     base_uri: document.baseURI,
+    ...(maskedFields ? { masked_fields: true } : {}),
     ...(documentHttpError ? { document_http_error: documentHttpError } : {}),
     ...(mainSelector !== undefined ? { main_selector: mainSelector } : {}),
   };
+  if (textOmitted) return evidence;
   try {
     if (!root || typeof root.querySelectorAll !== "function") return evidence;
     const parts: string[] = [];
@@ -472,8 +592,8 @@ export function capturePageEvidence(
     return evidence;
   }
 }
-/** Live native form state. Serialized for the page without module dependencies. */
-export function captureFields(selector: string, limit: number) {
+/** Resolve once in the page. CDP keeps the unique node by reference or returns a primitive refusal. */
+export function resolveReadScope(selector: string, locate: typeof observedSelector) {
   let matches: NodeListOf<Element>;
   try {
     matches = document.querySelectorAll(selector);
@@ -481,8 +601,19 @@ export function captureFields(selector: string, limit: number) {
     if (error instanceof DOMException && error.name === "SyntaxError") return "invalid_selector";
     throw error;
   }
-  if (matches.length !== 1) return matches.length;
-  const root = matches[0]!;
+  if (!matches.length) return 0;
+  if (matches.length === 1) return matches[0]!;
+  const targets: string[] = [];
+  for (let index = 0; index < Math.min(matches.length, 4); index++) {
+    const exact = locate(matches[index]!);
+    if (exact) targets.push(JSON.stringify(exact));
+  }
+  const hint = targets.length ? "。可选范围：" + targets.join("、") : "";
+  return `选择器匹配 ${matches.length} 个元素，请指定唯一容器${hint}`;
+}
+/** Live native form state. Serialized for the page without module dependencies. */
+export function captureFields(root: ReturnType<typeof resolveReadScope>, limit: number) {
+  if (typeof root !== "object") return root;
   const css =
     "input:not([type=hidden],[type=file],[type=submit],[type=reset],[type=button],[type=image]),textarea,select";
   const nodes = root.matches(css) ? [root] : root.querySelectorAll(css);

@@ -236,7 +236,7 @@ test("browser code shares session state, forwards steps, deduplicates and yields
       "click-first",
     );
     assert.equal(afterClick.error!.code, "browser_code_failed");
-    assert.match(afterClick.error!.message, /page\.wait.*page\.sleep/);
+    assert.match(afterClick.error!.message, /page\.wait.*page\.sleep.*10000/);
     assert.equal((afterClick.result as JsonObject).steps_completed, 1);
     assert.equal((afterClick.result as JsonObject).failed_step, undefined);
     const [save] = messages.filter(

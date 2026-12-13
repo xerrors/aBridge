@@ -38,15 +38,38 @@ Agent 用 `devices_list` 找到浏览器设备，再用设备 ID 开启只请求
 | `browser_exec`    | 在会话 QuickJS 中运行 JavaScript                      |
 | `browser_state`   | 读取任务页地址、标题、加载状态和对话框，保留观察引用  |
 
-`browser_exec` 运行期间也可调用 `browser_state`。JavaScript 对话框阻塞任务页时，可用 `session_close` 结束会话。
+`browser_exec` 运行期间也可调用 `browser_state`。JavaScript 对话框阻塞任务页时，`browser_state` 返回对话框的类型和消息。可用 `session_close` 结束会话。
+
+`browser_observe` 和 `browser_read(mode="fields")` 要求选择器只命中一个容器。命中多个时，错误消息最多列出四个在当前文档中核对过的唯一选择器。调用方选择范围后再读。原生下拉框的 `select` 接受选项值。误传标签时，工具拒绝操作，能确定唯一可用选项时提示对应值。
+
+观察结果中的 `value: ""` 表示确认字段为空。省略 `value` 时，观察没有提供字段值。提交前核对任务需要的字段，必要时用 `browser_read(mode="fields")` 获取实时值。
+
+观察结果中的组合框（`role: "combobox"`）用 `native_select: true` 标记原生 `<select>`，用 `native_select: false` 标记使用其他 DOM 标签的组合框。无法确认 DOM 元素标签时省略 `native_select`。带 `native_select` 的组合框只在确认只读时返回 `read_only: true`。
 
 `browser_open` 和 `page.goto` 的导航完成表示文档已载入。`browser_open` 生成预览前，扩展可为页面声明的忙碌状态或近期同源内容请求等待最多 2.5 秒。`page.goto` 返回导航回执。需要确认指定内容时用 `browser_wait` 或 `page.wait({selector})`。确认当前文档返回 HTTP 4xx 或 5xx 时，导航预览会包含 `document_http_status`，正文和控件引用仍可用。
 
 `browser_act` 的外层参数 `wait_after_ms` 决定动作完成后、读取页面与截图前的等待时间，默认 `2000` 毫秒，可设 `0–10000` 的整数。例如 `3000` 等待 3 秒，`0` 立即观察。`observe_after=false` 不等待，单独的 `browser_open` 与 `browser_observe` 不新增固定等待。等待计入已有时间预算，可被取消或会话关闭打断。动作已经执行但后续观察失败时，只重新观察，不重复点击。
 
-一次观察包括页面可见文本、控件和链接。观察会优先返回有语义的控件，也可以用 StaticText 引用定位文字、用指针目标定位未命名的可见图标。后续动作应原样传回 `observation_id`（`obs_` 加 8 位 Base64URL）。引用绑定到会话和文档版本，最长有效 60 秒，执行动作或导航后需要刷新。
+### 读懂一次观察
 
-`browser_observe` 的 `selector` 可把观察范围缩小到一个 CSS 容器。`query` 接受一个非空字符串或 1–20 个非空字符串。正文与控件都按忽略大小写的子串匹配，数组中命中任一项即可。每项最多 200 字符，总长最多 2,000 字符。`page_summary` 提供未过滤的短摘要，`scan`、`elements_total` 和 `elements_returned` 说明扫描范围。还想看后续匹配控件时，用同一查询，把 `next_element_offset` 传入 `element_offset`，并保留原 `selector`（如有）。续页会重新扫描当前页面并签发引用，动态页面上的顺序可能变化。读取长正文可用 `browser_read`。
+预览和主动观察包含正文摘要。变化视图通过区域和控件报告变化，`text` 可以为空。先看 `view`，再用本轮的 `observation_id` 和 `element_ref` 操作。
+
+| `view`      | 如何使用                                                               |
+| ----------- | ---------------------------------------------------------------------- |
+| `preview`   | 打开新页、无法比较或变化过大时，查看当前页面的主要内容和操作入口       |
+| `changes`   | 查看上次可比观察以来变化的区域和相关控件。后台更新也可能出现在这里     |
+| `unchanged` | 可比范围内没有检测到变化。继续使用本轮新引用，另行核对保存等操作的结果 |
+| `snapshot`  | 主动调用 `browser_observe` 得到的独立观察，可限定容器或查询条件        |
+
+`changes` 和 `unchanged` 省略正文。`elements_total` 是整页候选数，`elements_returned` 是本轮提供引用的数量。`truncated` 说明当前视图是否遇到扫描或输出限制。需要其他控件时，调用 `browser_observe`。
+
+例如列表中两个商品都有“加入购物车”按钮。找到按钮的 `element.region`，用它匹配 `regions` 中的 `id`，沿 `parent` 找所属条目。区域只说明控件的位置，不能用区域编号点击。归属不清时，先缩小观察范围。带 `change` 的条目指出新增、变化或移动。页面变化不能证明后台已保存数据。
+
+`removed_count` 只统计可比范围内不再出现的候选元素，不能据此判断记录已被删除。扩展会核对输入值所在的实际节点，包含 Shadow DOM 中的控件。发现 CSS 遮蔽、无法确认字段安全性或待核对的节点超过 12 个时，扩展省略可编辑值，标记 `scan.values_limited` 并停用本次比较。滚动后返回新预览，优先提供视口中可命中的控件。
+
+预览会优先返回有语义的控件，也可以用 StaticText 引用定位文字、用指针目标定位未命名的可见图标。引用绑定到会话和文档版本，最长有效 60 秒。执行动作或导航后，旧引用失效。即使新旧编号相同，也要核对本轮目标。扩展会对能识别的列表项、表格行等条目核对身份。若页面复用同一节点显示其他记录，检测到变化后会拒绝旧引用。
+
+`browser_observe` 的 `selector` 可把观察范围缩小到一个 CSS 容器。`query` 接受一个非空字符串或 1–20 个非空字符串。正文与控件都按忽略大小写的子串匹配，数组中命中任一项即可。每项最多 200 字符，总长最多 2,000 字符。`page_summary` 提供未过滤的短摘要，`scan`、`elements_total` 和 `elements_returned` 说明扫描范围。结果提供后续偏移量时，用同一查询，把 `next_element_offset` 传入 `element_offset`，并保留原 `selector`（如有）。续页会重新扫描当前页面并签发引用，动态页面上的顺序可能变化。读取长正文可用 `browser_read`。
 
 同一次正文读取可附带可选的 `structure`：上限 400 字符，只含已声明的 aria-current、aria-sort、aria-busy，以及非表单链接、表头或按钮的短可见标签，还有表选择器、表头文本和行数，不含表单值；装不进既有观察预算时整段省略。表选择器仅在能唯一定位该表时返回。读取表格时，显式选择器必须唯一命中一个元素。
 
@@ -81,7 +104,7 @@ Agent 用 `devices_list` 找到浏览器设备，再用设备 ID 开启只请求
 
 直接工具 `browser_observe`、`browser_act`、`browser_read`、`browser_wait`、`browser_state` 各完成主任务页上的一次观察、动作、分页读取或等待。
 
-`browser_open` 和 `browser_act` 随回执返回简短预览，其中的元素引用可以直接使用。正文预览最多 1400 个字符。`text_truncated` 表示还有正文，按控件续读时把 `next_element_offset` 传给 `browser_observe` 的 `element_offset`。也可以用 `query` 查找目标，或用 `browser_read` 分页读取正文。主动调用 `browser_observe` 时正文预算为 4000 个字符。控件需要续页且可唯一识别主内容时，`next_step` 可给出缩小观察范围的选择器。
+`browser_open` 和 `browser_act` 随回执返回简短预览，其中的元素引用可以直接使用。正文预览最多 1400 个字符。`text_truncated` 表示还有正文，预览可能优先展示靠后的控件。只有返回 `next_element_offset` 时才能据此续读。否则从头观察、用 `query` 查找目标，或用 `browser_read` 分页读取正文。主动调用 `browser_observe` 时正文预算为 4000 个字符。控件需要续页且可唯一识别主内容时，`next_step` 可给出缩小观察范围的选择器。
 
 脚本里的局部读取仍是结构化结果。已有观察或正文够用时直接读。`await page.info()` 一次返回 URL 和标题；`await page.url()` 与 `await page.title()` 会各自再调用它，调用时要写 `await`。正文是 `(await page.read()).text`。`page.observe`、`sdk.inspect`、`page.locator` 和 `sdk.extractTable` 只描述这次读到的容器或快照。`sdk.inspect` 省略选择器时读取 `body`，默认 `limit` 为 1，文本、属性和控件会截断。
 
@@ -144,7 +167,7 @@ return { dispatched: receipt.input_dispatched, matched: receipt.verification.mat
 
 核验超时仍保留输入回执。`matched` 为假时先核对实际数量，避免重复点击。核验默认沿用动作所在的 Frame，可用 `verify.frame_selector` 指定其他同源 Frame。定位或核验需要唯一目标时，多个匹配会返回 `target_not_unique`。CSS 语法错误返回 `invalid_selector`，没有定位目标返回 `target_missing`。
 
-`select(valueOrValues)` 使用原生选项的 value。`scroll(deltaY, deltaX?)` 滚动最近的可滚动容器或页面，回执包含实际移动量。按键支持 Enter、Tab、Escape、方向键等命名键和单字符，暂不支持修饰键组合。跨源 iframe 会返回 `unsupported_frame`，不会转到主文档重试。嵌套 Frame、文件传输和原生文件对话框暂无专用接口。
+`select(valueOrValues)` 使用原生选项的 value。`scroll(deltaY, deltaX?)` 滚动最近的可滚动容器或页面，回执包含实际移动量。按键支持 Enter、Tab、Escape、方向键等命名键和单字符，也支持 `Control+a`（`Ctrl+a`）、`Control+Home`（`Ctrl+Home`）、`Shift+Home` 和 `Shift+End`，组合键拼写不区分大小写。跨源 iframe 会返回 `unsupported_frame`，不会转到主文档重试。嵌套 Frame、文件传输和原生文件对话框暂无专用接口。
 
 局部观察会从选定容器读取无障碍树。后台标签页无需切到前台。若层级太多或有分支无法读取，返回值会标记 `scan.ax_limited: true`，可改选更小的容器。
 
@@ -180,7 +203,7 @@ return batch;
 
 | 范围     | 限制与处理                                                                                                                                                                                                                                                                                       |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 调用时间 | 脚本默认运行 20 秒，`timeout_ms` 最大 120 秒。`wait_seconds` 默认等 15 秒。未收到终态时用原 `operation_id` 调用 `operation_status` 或 `operation_cancel`                                                                                                                                         |
+| 调用时间 | `timeout_ms` 限制脚本运行时间，默认 20 秒，最长 120 秒。`wait_seconds` 只控制 HTTP 回执等待时间，默认 15 秒，范围为 0–30 秒。等待到期且脚本仍在运行时，回执含原 `operation_id`，可用 `operation_status` 查询或用 `operation_cancel` 取消。                                                       |
 | 网页脚本 | `page.evaluate`、`page.$eval`、`page.$$eval` 和同源 Frame 的对应方法继承派发时的剩余时长。可传 `{timeout_ms: 3000}` 缩短单步等待。独立求值默认 10 秒。脚本内的求值回执上限为 512 KiB UTF-8 JSON，旧版 Server 或扩展仍按 24,000 个 JSON 字符处理。超过上限时返回 `result_too_large`。脚本已执行。 |
 | 分页     | 每个任务页保留一份 `page.read` 快照，最多 100 万字符。用 `snapshot_id` 和 `offset: next_offset` 续读。文本按字符、表格按行分页，每次最多 200 行。新快照替换旧快照                                                                                                                                |
 | 运行环境 | QuickJS 内存 16 MiB。每段代码最多发起 1,000 次调用，单次 RPC 的普通 JSON 数据上限 1 MiB。连续计算有中断限额                                                                                                                                                                                      |

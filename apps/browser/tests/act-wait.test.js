@@ -114,7 +114,10 @@ test("custom wait also delays text observations; zero and observe_after=false sk
     if (params.observe_after === false) {
       assert.equal(other.reads(), 0);
       assert.equal(result.result.observation, undefined);
-    } else assert.equal(result.result.observation.text, "before");
+    } else {
+      assert.equal(result.result.observation.view, "unchanged");
+      assert.equal(Buffer.from(result.result.observation.image_base64, "base64").toString(), "before");
+    }
   }
 });
 

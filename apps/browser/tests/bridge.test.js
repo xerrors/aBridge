@@ -5,6 +5,7 @@ import { BrowserBridge } from "../src/bridge.ts";
 import {
   captureContent,
   capturePageEvidence,
+  hitsInputTarget,
   prepareInput,
   validateInput,
   validateSelect,
@@ -79,6 +80,13 @@ function fixture() {
           };
         if (method === "DOM.resolveNode") return { object: { objectId: "internal-node-99" } };
         if (method === "Input.dispatchMouseEvent" && rejectWrite) throw Error("Transport lost");
+        if (
+          method === "Runtime.callFunctionOn" &&
+          params.functionDeclaration.includes("captureReferenceGuard")
+        )
+          return { result: { value: null } };
+        if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("canReadValue"))
+          return { result: { value: true } };
         if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("pointerStillHits"))
           return { result: { value: true } };
         if (method === "Runtime.callFunctionOn") return { result: { value: { x: 10, y: 10 } } };
@@ -326,6 +334,106 @@ test("oversized screenshots reject without storing an observation", async () => 
   assert.equal(result.error.code, "screenshot_too_large");
   assert.equal(f.bridge.tabs.tasks.get("s1").observation, null);
 });
+
+function deferScreenshots(f) {
+  const original = f.chrome.debugger.sendCommand;
+  const captures = [];
+  f.chrome.debugger.sendCommand = (target, method, params) => {
+    if (method !== "Page.captureScreenshot") return original(target, method, params);
+    const receipt = Promise.withResolvers();
+    captures.push({ target, params, ...receipt });
+    return receipt.promise;
+  };
+  return captures;
+}
+
+test("viewport screenshots return the debugger reply or error", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const captures = deferScreenshots(f);
+  for (const [index, error] of [undefined, Error("Cannot capture")].entries()) {
+    const pending = f.request("observe", "s1", { screenshot: true });
+    await new Promise(setImmediate);
+    assert.equal(captures.length, index + 1);
+    if (error) captures[index].reject(error);
+    else captures[index].resolve({ data: "YWJj" });
+    const reply = await pending;
+    if (error) assert.equal(reply.error.message, error.message);
+    else assert.equal(reply.result.image_base64, "YWJj");
+  }
+});
+
+test("a screenshot error preserves a confirmed click receipt", async () => {
+  const f = fixture();
+  const { result } = await f.request("open", "s1", { url: "https://example.com/" });
+  const captures = deferScreenshots(f);
+  const pending = f.request("act", "s1", {
+    observation_id: result.observation.observation_id,
+    action: { type: "click", element_ref: "e1" },
+    screenshot: true,
+  });
+  await new Promise(setImmediate);
+  assert.equal(captures.length, 1);
+  captures[0].reject(Error("Capture failed"));
+  const { result: receipt } = await pending;
+  assert.equal(receipt.input_dispatched, true);
+  assert.equal(receipt.observation, undefined);
+  assert.match(receipt.observation_error.message, /Capture failed/);
+  assert.deepEqual(
+    f.calls.filter(([method]) => method === "Input.dispatchMouseEvent").map(([, , p]) => p.type),
+    ["mouseMoved", "mousePressed", "mouseReleased"],
+  );
+});
+
+for (const change of ["navigation", "dialog", "cancel"])
+  test(`a pending screenshot cannot publish an observation after ${change}`, async () => {
+    const f = fixture();
+    await f.request("open", "s1", { url: "https://example.com/" });
+    const captures = deferScreenshots(f);
+    const pending = f.bridge.dispatch({
+      id: "capture",
+      session_id: "s1",
+      method: "observe",
+      params: { screenshot: true },
+    });
+    await new Promise(setImmediate);
+    assert.equal(captures.length, 1);
+    if (change === "navigation") f.chrome.tabs.onUpdated.emit(2, { status: "loading" });
+    else if (change === "dialog")
+      f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Page.javascriptDialogOpening", { type: "confirm" });
+    else await f.bridge.cancel("s1", "capture");
+    captures[0].resolve({ data: "YWJj" });
+    const reply = await pending;
+    assert.equal(reply.error.code, change === "cancel" ? "session_closed" : "stale_observation");
+    assert.equal(reply.result, undefined);
+    assert.ok(!f.bridge.tabs.tasks.get("s1")?.observation);
+  });
+
+test("a screenshot timeout leaves no observation and a clipped screenshot uses the requested region", async (t) => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const captures = deferScreenshots(f);
+  f.bridge.tabs.navigationTimeout = 300;
+  const short = f.request("observe", "s1", { screenshot: true });
+  await new Promise(setImmediate);
+  assert.equal(captures.length, 1);
+  t.mock.timers.tick(300);
+  assert.equal((await short).error.code, "observation_timeout");
+  captures[0].resolve({ data: "YWJj" });
+  await new Promise(setImmediate);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation, null);
+
+  f.bridge.tabs.navigationTimeout = 1000;
+  const clip = { x: 0, y: 0, width: 10, height: 10 };
+  const cropped = api(f, "screenshot", { clip });
+  await new Promise(setImmediate);
+  assert.equal(captures.length, 2);
+  assert.deepEqual(captures[1].params.clip, { ...clip, scale: 1 });
+  captures[1].resolve({ data: "YWJj" });
+  assert.equal((await cropped).result.image_base64, "YWJj");
+});
+
 test("stop during tab creation removes the late task tab and cannot resurrect a session", async () => {
   const f = fixture();
   const original = f.chrome.tabs.create;
@@ -594,7 +702,7 @@ test("observation keeps visible text once, actionable refs, link destinations an
   assert.equal(result.elements[1].disabled, undefined);
   assert.equal(result.elements[2].expanded, false);
   assert.equal(result.elements[3].url, undefined);
-  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get("e1"), 7);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get("e1").backendNodeId, 7);
 });
 test("observation reports text and interactive-list truncation explicitly", async () => {
   const f = fixture();
@@ -770,7 +878,10 @@ test("bounded observations preserve late query matches without sending the full 
   assert.match(queried.text, /Person Zebra/);
   assert.equal(queried.elements.length, 1);
   assert.equal(queried.elements[0].name, "Person Zebra");
-  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get(queried.elements[0].element_ref), 500);
+  assert.equal(
+    f.bridge.tabs.tasks.get("s1").observation.refs.get(queried.elements[0].element_ref).backendNodeId,
+    500,
+  );
 });
 
 test("link metadata collection uses bounded concurrency instead of serial round trips", async () => {
@@ -831,6 +942,113 @@ test("navigation wait yields pending state and preserves the same task tab for l
   f.chrome.tabs.onUpdated.emit(2, { status: "complete" });
   assert.ok((await f.request("observe")).result.observation_id);
   assert.equal(f.calls.filter((c) => c[0] === "create").length, 1);
+});
+
+test("action cleanup waits at most 500ms and isolates a late debugger rejection", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => 1000);
+  const f = fixture();
+  const opened = await f.request("open", "s1", { url: "https://example.com/form" });
+  const send = f.chrome.debugger.sendCommand;
+  const firstRelease = Promise.withResolvers();
+  const secondRelease = Promise.withResolvers();
+  const resolvedGroups = [];
+  const witnessedGroups = [];
+  const releasedGroups = [];
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "DOM.resolveNode" && params.objectGroup?.startsWith("abridge-action"))
+      resolvedGroups.push(params.objectGroup);
+    if (method === "Runtime.callFunctionOn") {
+      if (params.functionDeclaration.includes("prepareInput"))
+        return { result: { value: { x: 5, y: 5, form: true } } };
+      if (params.functionDeclaration.includes("watchForm")) {
+        witnessedGroups.push(params.objectGroup);
+        return { result: { objectId: "witness" } };
+      }
+      if (params.objectId === "witness") return { result: { value: { event: "submit" } } };
+    }
+    if (method === "Runtime.releaseObjectGroup" && params.objectGroup.startsWith("abridge-action")) {
+      releasedGroups.push(params.objectGroup);
+      return releasedGroups.length === 1 ? firstRelease.promise : secondRelease.promise;
+    }
+    return send(target, method, params);
+  };
+  const click = (observation) =>
+    f.request("act", "s1", {
+      observation_id: observation.observation_id,
+      action: { type: "click", element_ref: "e1" },
+      observe_after: false,
+    });
+  let first;
+  void click(opened.result.observation).then((response) => (first = response));
+  await new Promise(setImmediate);
+  assert.equal(releasedGroups.length, 1);
+  t.mock.timers.tick(499);
+  await new Promise(setImmediate);
+  assert.equal(first, undefined, "The receipt should wait for a prompt cleanup reply");
+  t.mock.timers.tick(1);
+  await new Promise(setImmediate);
+  assert.equal(first?.status, "executed");
+  assert.equal(first.result.executed, true);
+  assert.equal(first.result.input_dispatched, true);
+  assert.deepEqual(first.result.form, { event: "submit" });
+  assert.equal(first.result.observation, undefined);
+
+  const observed = await f.request("observe");
+  assert.equal(observed.status, "executed");
+  assert.equal((await f.request("state")).result.tab_id, opened.result.tab_id);
+  let second;
+  void click(observed.result).then((response) => (second = response));
+  await new Promise(setImmediate);
+  assert.equal(releasedGroups.length, 2);
+  assert.match(releasedGroups[0], /^abridge-action-obs_/);
+  assert.match(releasedGroups[1], /^abridge-action-obs_/);
+  assert.notEqual(releasedGroups[0], releasedGroups[1]);
+  assert.deepEqual(resolvedGroups, releasedGroups);
+  assert.deepEqual(witnessedGroups, releasedGroups);
+
+  firstRelease.reject(new Error("Late debugger release rejection"));
+  await new Promise(setImmediate);
+  assert.equal(second, undefined);
+  secondRelease.resolve({});
+  await new Promise(setImmediate);
+  assert.equal(second?.status, "executed");
+  assert.equal(second.result.input_dispatched, true);
+  assert.deepEqual(second.result.form, { event: "submit" });
+  assert.equal(
+    f.calls.filter((call) => call[0] === "Input.dispatchMouseEvent" && call[2].type === "mouseReleased")
+      .length,
+    2,
+  );
+  assert.deepEqual(f.removed, []);
+});
+
+test("pointer cleanup waits for its debugger reply beyond 500ms", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(performance, "now", () => 1000);
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  const release = Promise.withResolvers();
+  let pointerReleases = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Runtime.releaseObjectGroup" && params.objectGroup.startsWith("abridge-pointer-")) {
+      pointerReleases++;
+      return release.promise;
+    }
+    return send(target, method, params);
+  };
+  let observed;
+  void f.request("observe").then((response) => (observed = response));
+  await new Promise(setImmediate);
+  assert.equal(pointerReleases, 1);
+  t.mock.timers.tick(501);
+  await new Promise(setImmediate);
+  assert.equal(observed, undefined);
+  release.resolve({});
+  await new Promise(setImmediate);
+  assert.equal(observed?.status, "executed");
+  assert.ok(observed.result.observation_id);
 });
 
 test("post-action navigation wait reports loading without losing or repeating the completed action", async () => {
@@ -1290,13 +1508,19 @@ test("escaped observation previews fit the envelope while retaining a usable ref
   assert.equal(first.next_element_offset, 1);
   assert.equal(first.truncated, true);
   assert.ok(JSON.stringify(first).length <= 7000);
-  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get(first.elements[0].element_ref), 1);
+  assert.equal(
+    f.bridge.tabs.tasks.get("s1").observation.refs.get(first.elements[0].element_ref).backendNodeId,
+    1,
+  );
   const second = (await f.request("observe", "s1", { ...request, element_offset: first.next_element_offset }))
     .result;
   assert.equal(second.elements.length, 1);
   assert.ok(JSON.stringify(second).length <= 7000);
   assert.equal(second.next_element_offset, undefined);
-  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get(second.elements[0].element_ref), 2);
+  assert.equal(
+    f.bridge.tabs.tasks.get("s1").observation.refs.get(second.elements[0].element_ref).backendNodeId,
+    2,
+  );
 });
 
 test("escaped snapshot text continues at the encoded page budget without losing characters", async () => {
@@ -2317,6 +2541,25 @@ test("frame context tracking clears on context reset, detach and tab release", a
   assert.equal(f.bridge.tabs.frameContexts.has(2), false);
 });
 
+test("first read uses the document reported during debugger attachment", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://a.example/" });
+  f.chrome.debugger.onDetach.emit({ tabId: 2 });
+  const send = f.chrome.debugger.sendCommand;
+  let attached = false;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Page.enable") {
+      attached = true;
+      f.chrome.debugger.onEvent.emit(target, "Page.frameNavigated", { frame: { id: "main" } });
+    }
+    if (method === "Runtime.evaluate" && params.expression.includes("captureContent"))
+      return { result: { value: "Current document" } };
+    return send(target, method, params);
+  };
+  assert.equal((await f.request("read")).result.text, "Current document");
+  assert.equal(attached, true);
+});
+
 test("read refuses navigation races without publishing misattributed snapshots", async () => {
   for (const changedURL of [true, false]) {
     const f = fixture();
@@ -3033,7 +3276,7 @@ test("neutral visual targets keep original DOM identity and reject malformed geo
   const visual = obs.elements.filter((e) => e.role === "visualtarget");
   assert.equal(visual.length, 1);
   assert.deepEqual(visual[0].bounds, { x: 10, y: 20, width: 24, height: 24 });
-  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get(visual[0].element_ref), 701);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get(visual[0].element_ref).backendNodeId, 701);
   assert.equal(
     (
       await f.request("act", "s1", {
@@ -3121,6 +3364,143 @@ test("current visible occlusion is rejected without scroll, focus or native inpu
   };
   assert.match(validateInput.call(el, "fill"), /覆盖/);
   assert.equal(mutations, 0);
+});
+
+test("a fixed page header refusal keeps the reference for upward scroll and fill", async () => {
+  const f = fixture();
+  const page = {
+    clientWidth: 1265,
+    scrollTop: 304,
+    scrollLeft: 0,
+    contains: () => true,
+    scrollBy({ top }) {
+      this.scrollTop += top;
+    },
+  };
+  const headerParent = { parentElement: page };
+  let headerParentStyle = {};
+  let headerHeight = 48;
+  const header = {
+    parentElement: headerParent,
+    matches: (selector) => selector.startsWith("header"),
+    contains: (el) => el === header || el === child,
+    closest: () => null,
+    getBoundingClientRect() {
+      const top = Object.keys(headerParentStyle).length ? 304 - page.scrollTop : 0;
+      return { left: 0, right: 1265, top, bottom: top + headerHeight, height: headerHeight };
+    },
+  };
+  const child = { matches: () => false, closest: () => null };
+  const container = {
+    parentElement: page,
+    clientHeight: 900,
+    scrollHeight: 1200,
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  };
+  let overflowY = "visible";
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 900,
+    getComputedStyle: (el) => ({
+      position: el === header ? "fixed" : "static",
+      overflowY: el === container ? overflowY : "visible",
+      ...(el === headerParent ? headerParentStyle : {}),
+    }),
+  };
+  win.top = win;
+  const field = {
+    nodeType: 1,
+    isConnected: true,
+    tagName: "INPUT",
+    type: "text",
+    parentElement: container,
+    getRootNode: () => doc,
+    matches: () => false,
+    closest: () => null,
+    contains: () => false,
+    getBoundingClientRect: () => ({ x: 348, y: 323 - page.scrollTop, width: 320, height: 32 }),
+  };
+  let covering = [child, header, field];
+  const doc = {
+    defaultView: win,
+    scrollingElement: page,
+    documentElement: page,
+    elementFromPoint: (x, y) => doc.elementsFromPoint(x, y)[0],
+    elementsFromPoint(_x, y) {
+      const { top, bottom } = header.getBoundingClientRect();
+      return y >= top && y < bottom ? covering : [field];
+    },
+  };
+  field.ownerDocument = doc;
+  const generic = "目标被覆盖，未执行输入；请先处理覆盖层并重新观察";
+  assert.equal(validateInput.call(field, "click"), generic);
+  overflowY = "auto";
+  assert.equal(validateInput.call(field, "fill"), generic, "The ref scrolls its nested container");
+  overflowY = "visible";
+  child.closest = () => child;
+  assert.equal(validateInput.call(field, "fill"), generic, "The header descendant is an overlay");
+  child.closest = () => null;
+  covering = [child, header];
+  assert.equal(validateInput.call(field, "fill"), generic, "The original field is absent from the hit stack");
+  covering = [child, header, field];
+  for (const style of [
+    { transform: "matrix(1, 0, 0, 1, 0, 0)" },
+    { contain: "layout paint" },
+    { willChange: "filter" },
+  ]) {
+    headerParentStyle = style;
+    assert.equal(validateInput.call(field, "fill"), generic, "The header follows its containing block");
+  }
+  headerParentStyle = {};
+  headerHeight = 96;
+  page.scrollTop = 312;
+  assert.equal(validateInput.call(field, "fill"), generic, "The field stays under the header after -64");
+  page.scrollTop -= 64;
+  assert.equal(doc.elementFromPoint(508, field.getBoundingClientRect().y + 16), child);
+  headerHeight = 48;
+  page.scrollTop = 304;
+
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    const source = params?.functionDeclaration;
+    if (method === "Runtime.callFunctionOn" && /validateInput|scrollElement/.test(source)) {
+      f.calls.push([method, target, params]);
+      const args = params.arguments.map(({ value }) => value);
+      return { result: { value: runInNewContext(`(${source}).apply(field, args)`, { field, args }) } };
+    }
+    return send(target, method, params);
+  };
+  const { observation } = (await f.request("open", "s1", { url: "https://example.com/" })).result;
+  const act = ({ observation_id, elements }, action) =>
+    f.request("act", "s1", {
+      observation_id,
+      action: { ...action, element_ref: elements.find((el) => el.name === "Name").element_ref },
+    });
+  const before = f.calls.length;
+  const refused = await act(observation, { type: "fill", text: "New name" });
+  assert.equal(refused.status, "refused");
+  assert.equal(refused.error.code, "invalid_action");
+  assert.equal(refused.error.input_dispatched, false);
+  assert.match(
+    refused.error.message,
+    /原引用.*browser_act scroll（delta_y: -64）.*回执的新引用.*browser_observe/,
+  );
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation.id, observation.observation_id);
+  assert.equal(page.scrollTop, 304);
+  assert.ok(
+    !f.calls
+      .slice(before)
+      .some(
+        ([method, , params]) =>
+          method.startsWith("Input.") ||
+          /prepareInput|prepareFill|scrollElement/.test(params?.functionDeclaration),
+      ),
+  );
+  const scrolled = await act(observation, { type: "scroll", delta_y: -64 });
+  assert.equal(scrolled.result.scroll.delta.y, -64);
+  const fresh = scrolled.result.observation;
+  assert.notEqual(fresh.observation_id, observation.observation_id);
+  assert.equal((await act(fresh, { type: "fill", text: "New name" })).result.input_dispatched, true);
 });
 
 test("DOM scroll chooses the nearest scroll container, reports actual delta and does not center the page", () => {
@@ -3266,12 +3646,52 @@ test("observation exposes current readonly and input type metadata without expos
   assert.match(second.observation_id, /^obs_/);
 });
 
+test("observation distinguishes native and custom comboboxes by DOM element name", async () => {
+  const f = fixture();
+  const controls = [
+    ["Native", { nodeType: 1, nodeName: "SELECT" }, true, undefined],
+    ["Custom", { nodeType: 1, nodeName: "DIV" }, false, undefined],
+    ["DOM readonly", { nodeType: 1, nodeName: "INPUT", attributes: ["readonly", ""] }, false, true],
+    ["AX readonly", { nodeType: 1, nodeName: "select" }, false, true],
+    ["Unknown name", { nodeType: 1, nodeName: "" }, undefined, false],
+    ["Unknown node type", { nodeName: "SELECT" }, undefined, false],
+  ];
+  let describeCount = 0;
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: controls.map(([name], index) => ({
+          backendDOMNodeId: 801 + index,
+          role: { value: "combobox" },
+          name: { value: name },
+          ...(name === "AX readonly" ? { properties: [{ name: "readonly", value: { value: true } }] } : {}),
+        })),
+      };
+    if (method === "DOM.describeNode") {
+      describeCount++;
+      return { node: controls[params.backendNodeId - 801]?.[1] };
+    }
+    return send(target, method, params);
+  };
+  const { result } = await f.request("open", "s1", { url: "https://example.com/" });
+  assert.deepEqual(
+    result.observation.elements.map(({ name, native_select, read_only }) => [name, native_select, read_only]),
+    controls.map(([name, , nativeSelect, readOnly]) => [name, nativeSelect, readOnly]),
+  );
+  assert.equal(describeCount, controls.length);
+  for (const [index, element] of result.observation.elements.entries()) {
+    assert.equal(Object.hasOwn(element, "native_select"), controls[index][2] !== undefined);
+    assert.equal(Object.hasOwn(element, "read_only"), controls[index][3] !== undefined);
+  }
+});
+
 test("select validation rejects wrong kinds and invalid options before mutation, with final revalidation", () => {
   let events = 0;
   const options = [
     { value: "a", selected: true, matches: () => false },
-    { value: "b", selected: false, matches: () => false },
-    { value: "disabled", selected: false, matches: () => true },
+    { value: "b", label: "Specified", selected: false, matches: () => false },
+    { value: "disabled", label: "Blocked", selected: false, matches: () => true },
   ];
   const select = {
     nodeType: 1,
@@ -3290,6 +3710,10 @@ test("select validation rejects wrong kinds and invalid options before mutation,
     },
   };
   assert.match(validateSelect.call({ nodeType: 1, tagName: "DIV" }, ["a"]), /原生 SELECT/);
+  assert.match(selectValues.call(select, ["specified"]), /Specified.*value="b"/);
+  assert.doesNotMatch(validateSelect.call(select, ["Blocked"]), /value=/);
+  options[0].label = "Specified";
+  assert.doesNotMatch(validateSelect.call(select, ["Specified"]), /value=/);
   for (const values of [["missing"], ["disabled"], [], ["a", "b"]]) {
     assert.equal(typeof selectValues.call(select, values), "string");
     assert.deepEqual(
@@ -3664,7 +4088,8 @@ test("browser_state stays reachable while an operation is blocked", async () => 
   // The escape hatch must not answer session_busy, or the dialog deadlock is permanent.
   const state = await f.request("state", "s1", {});
   assert.equal(state.result.tab_id, 2);
-  assert.deepEqual(state.result.dialog, { type: "confirm", message: "Go?" });
+  assert.equal(state.result.dialog.type, "confirm");
+  assert.equal(state.result.dialog.message, "Go?");
   assert.equal(f.bridge.tabs.tasks.get("s1").busy, true, "The blocked operation is still in flight");
   f.chrome.debugger.onEvent.emit({ tabId: 2 }, "Page.javascriptDialogClosed", { result: false });
   assert.equal(
@@ -3681,12 +4106,18 @@ test("an unsupported press key is refused before any preparation or input", asyn
   const f = fixture();
   await f.request("open", "s1", { url: "https://example.com/" });
   const observed = (await f.request("observe")).result;
-  const result = await f.request("act", "s1", {
-    observation_id: observed.observation_id,
-    action: { type: "press", element_ref: "e1", key: "F5" },
-  });
-  assert.equal(result.error.code, "invalid_action");
-  assert.equal(result.status, "refused");
+  const press = (key) =>
+    f.request("act", "s1", {
+      observation_id: observed.observation_id,
+      action: { type: "press", element_ref: "e1", key },
+      observe_after: false,
+    });
+  for (const key of ["F5", "Ctrl+F", "Ctrl+h", "Control+Shift+Home", "Meta+a", "Ctrl+End", "Ctrl+a\n"]) {
+    const result = await press(key);
+    assert.equal(result.status, "refused", key);
+    assert.equal(result.error.code, "invalid_action", key);
+    assert.equal(result.error.input_dispatched, false, key);
+  }
   assert.equal(f.calls.filter((call) => call[0] === "Input.dispatchKeyEvent").length, 0);
   assert.equal(
     f.calls.filter(
@@ -3698,6 +4129,99 @@ test("an unsupported press key is refused before any preparation or input", asyn
   );
   assert.equal(f.tabs.has(2), true);
   assert.equal((await f.request("state")).result.observation_id, observed.observation_id);
+  assert.equal((await press("Enter")).result.input_dispatched, true);
+});
+
+test("press routes send the same editing chords and preserve ordinary key events", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
+    if (method === "DOM.querySelectorAll") return { nodeIds: [3] };
+    if (method === "DOM.describeNode") return { node: { backendNodeId: 100 } };
+    return send(target, method, params);
+  };
+  const routes = {
+    act: async (key) => {
+      const { observation_id } = (await f.request("observe")).result;
+      return f.request("act", "s1", {
+        observation_id,
+        action: { type: "press", element_ref: "e2", key },
+        observe_after: false,
+      });
+    },
+    locator: (key) => api(f, "locate_act", { selector: "#editor", action: { type: "press", key } }),
+    keyboard: (key) => api(f, "keyboard", { action: "press", text: key }),
+  };
+  const keys = [
+    {
+      spellings: ["Control+a", "cTrL+A"],
+      event: { key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 2 },
+      down: { type: "rawKeyDown", commands: ["selectAll"] },
+    },
+    {
+      spellings: ["Control+Home", "CTRL+home"],
+      event: { key: "Home", code: "Home", windowsVirtualKeyCode: 36, modifiers: 2 },
+      down: { type: "rawKeyDown", commands: ["moveToBeginningOfDocument"] },
+    },
+    {
+      spellings: ["shift+HOME"],
+      event: { key: "Home", code: "Home", windowsVirtualKeyCode: 36, modifiers: 8 },
+      down: { type: "rawKeyDown" },
+    },
+    {
+      spellings: ["Shift+End"],
+      event: { key: "End", code: "End", windowsVirtualKeyCode: 35, modifiers: 8 },
+      down: { type: "rawKeyDown" },
+    },
+    { spellings: ["Enter"], event: { key: "Enter", windowsVirtualKeyCode: 13 }, down: { type: "keyDown" } },
+    {
+      spellings: ["x"],
+      event: { key: "x", windowsVirtualKeyCode: 88 },
+      down: { type: "keyDown", text: "x" },
+    },
+    {
+      spellings: ["Space"],
+      event: { key: " ", windowsVirtualKeyCode: 32 },
+      down: { type: "keyDown", text: " " },
+    },
+  ];
+  for (const [route, press] of Object.entries(routes)) {
+    for (const { spellings, event, down } of keys) {
+      for (const key of spellings) {
+        const start = f.calls.length;
+        const result = await press(key);
+        assert.equal(result.result?.input_dispatched, true, `${route}: ${key}`);
+        assert.deepEqual(
+          f.calls.slice(start).filter(([method]) => method === "Input.dispatchKeyEvent"),
+          [
+            ["Input.dispatchKeyEvent", { tabId: 2 }, { ...event, ...down }],
+            ["Input.dispatchKeyEvent", { tabId: 2 }, { ...event, type: "keyUp" }],
+          ],
+          `${route}: ${key}`,
+        );
+      }
+    }
+  }
+});
+
+test("a lost chord key-down receipt still releases the key", async () => {
+  const f = fixture();
+  await f.request("open", "s1", { url: "https://example.com/" });
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    const result = await send(target, method, params);
+    if (method === "Input.dispatchKeyEvent" && params.type === "rawKeyDown")
+      throw Error("Key-down receipt lost");
+    return result;
+  };
+  const result = await api(f, "keyboard", { action: "press", text: "Ctrl+a" });
+  assert.equal(result.status, "outcome_unknown");
+  assert.deepEqual(
+    f.calls.filter(([method]) => method === "Input.dispatchKeyEvent").map(([, , params]) => params.type),
+    ["rawKeyDown", "keyUp"],
+  );
 });
 
 test("a lost press preparation receipt leaves the page open and invalidates the observation", async () => {
@@ -3759,42 +4283,272 @@ test("an offset past the end reports elements_exhausted", async () => {
   assert.match(exhausted.next_step, /past the last matching control/);
 });
 
-test("observe reports unchanged against the previous observation and truncates text explicitly", async () => {
+test("active observations are standalone, while same-document actions can report unchanged", async () => {
   const f = fixture();
   const opened = await f.request("open", "s1", { url: "https://example.com/" });
-  assert.equal(opened.result.observation.unchanged, false, "The first observation has nothing to compare");
-  assert.equal(opened.result.observation.text_truncated, false);
+  assert.equal(opened.result.observation.view, "preview");
   const repeated = (await f.request("observe")).result;
-  assert.equal(repeated.unchanged, true);
+  assert.equal(repeated.view, "snapshot");
+  assert.equal(repeated.text, "Save\nName");
   assert.equal(repeated.text_truncated, false);
+  const click = async (observed) =>
+    (
+      await f.request("act", "s1", {
+        observation_id: observed.observation_id,
+        action: {
+          type: "click",
+          element_ref: observed.elements.find((element) => element.name === "Save").element_ref,
+        },
+      })
+    ).result.observation;
+  const repeatedAfterAct = await click(repeated);
+  assert.equal(repeatedAfterAct.view, "unchanged");
+  assert.equal(repeatedAfterAct.unchanged, undefined);
+  assert.equal(repeatedAfterAct.text, "");
+  assert.notEqual(repeatedAfterAct.observation_id, repeated.observation_id);
+
   const send = f.chrome.debugger.sendCommand;
+  let reload = false;
   f.chrome.debugger.sendCommand = async (target, method, params) =>
-    method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
-      ? {
-          result: {
-            value: {
-              text: "Save\nName\n" + "x".repeat(5000),
-              truncated: false,
-              base_uri: "https://example.com/",
+    method === "Input.dispatchMouseEvent" && params.type === "mouseReleased" && reload
+      ? (f.chrome.debugger.onEvent.emit(target, "Page.frameNavigated", { frame: { id: "main" } }), {})
+      : method === "Runtime.evaluate" && params.expression.includes("document.body?.innerText")
+        ? {
+            result: {
+              value: {
+                text: "Save\nName\n" + "x".repeat(5000),
+                truncated: false,
+                base_uri: "https://example.com/",
+              },
             },
-          },
-        }
-      : send(target, method, params);
+          }
+        : send(target, method, params);
   const changed = (await f.request("observe")).result;
-  assert.equal(changed.unchanged, false);
+  assert.equal(changed.view, "snapshot");
   assert.equal(changed.text_truncated, true);
   assert.equal(changed.truncated, true);
-  // A same-URL reload keeps the digest, so it is still reported as unchanged.
-  f.chrome.tabs.onUpdated.emit(2, { status: "loading" });
-  f.chrome.tabs.onUpdated.emit(2, { status: "complete" });
-  const reloaded = (await f.request("observe")).result;
-  assert.equal(reloaded.unchanged, true);
-  assert.equal(reloaded.observation_id !== changed.observation_id, true);
-  f.tabs.get(2).url = "https://example.com/next";
-  f.chrome.tabs.onUpdated.emit(2, { url: "https://example.com/next", status: "complete" });
-  const navigated = (await f.request("observe")).result;
-  assert.equal(navigated.url, "https://example.com/next");
-  assert.equal(navigated.unchanged, false, "A different URL is never unchanged");
+  reload = true;
+  const reloaded = await click(changed);
+  assert.equal(reloaded.url, changed.url);
+  assert.equal(reloaded.view, "preview");
+  assert.notEqual(reloaded.observation_id, changed.observation_id);
+});
+
+test("a full navigation menu leaves room for the main sort control in an automatic preview", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  const node = (id, role, name, children) => ({
+    nodeId: String(id),
+    backendDOMNodeId: id,
+    role: { value: role },
+    name: { value: name },
+    ...(children && { childIds: children.map(String) }),
+  });
+  const destinations = Array.from({ length: 40 }, (_, i) =>
+    node(100 + i, "menuitem", `Department ${i} in the shop catalog`),
+  );
+  const nodes = [
+    node(1, "navigation", "Departments", [2]),
+    node(
+      2,
+      "menu",
+      "Shop catalog",
+      destinations.map(({ backendDOMNodeId }) => backendDOMNodeId),
+    ),
+    ...destinations,
+    node(3, "banner", "Shop", [4]),
+    node(4, "form", "Search products", [5, 6]),
+    node(5, "searchbox", "Search products"),
+    node(6, "button", "Search"),
+    node(7, "main", "Products", [8]),
+    node(8, "combobox", "Sort By"),
+  ];
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Accessibility.getFullAXTree" ? { nodes } : send(target, method, params);
+
+  const open = await f.request("open", "s1", { url: "https://example.com/products" });
+  assert.equal(open.status, "executed");
+  const { observation } = open.result;
+  assert.equal(observation.view, "preview");
+  assert.equal(observation.truncated, true);
+  assert.ok(JSON.stringify(observation).length <= 3200);
+  assert.equal(observation.elements[0].name, "Sort By");
+
+  const { result: snapshot } = await f.request("observe");
+  assert.equal(snapshot.view, "snapshot");
+  assert.equal(snapshot.elements[0].name, "Department 0 in the shop catalog");
+});
+
+test("form previews prioritize usable controls and scoped queries preserve the whole-page comparison", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  let filled = false;
+  const node = (id, role, name, extra = {}) => ({
+    nodeId: "" + id,
+    backendDOMNodeId: id,
+    role: { value: role },
+    name: { value: name },
+    ...extra,
+  });
+  const links = Array.from({ length: 70 }, (_, i) => node(100 + i, "link", "Navigation " + i));
+  const fieldState = (name, value) => ({ name, value: { value } });
+  const nodes = () => [
+    node(10, "navigation", "Dashboard", { childIds: links.map((link) => link.nodeId) }),
+    ...links,
+    node(20, "main", "New project", { childIds: ["21"] }),
+    node(21, "form", "Create blank project", { childIds: ["22", "23", "24"] }),
+    node(22, "textbox", "Project name", {
+      properties: [fieldState("required", true), fieldState("focused", filled)],
+      value: { value: filled ? "chatgpt_plugin" : "" },
+      childIds: filled ? ["25"] : [],
+    }),
+    ...(filled
+      ? [node(25, "StaticText", "chatgpt_plugin", { properties: [fieldState("editable", "plaintext")] })]
+      : []),
+    node(23, "textbox", "Project slug", { value: { value: filled ? "chatgpt_plugin" : "" } }),
+    node(24, "button", "Create project", { properties: [fieldState("disabled", !filled)] }),
+  ];
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree") return { nodes: nodes() };
+    if (method === "DOM.resolveNode" && params.backendNodeId === 25) throw Error("text has no style");
+    if (method === "Input.insertText") filled = true;
+    return send(target, method, params);
+  };
+
+  const preview = (await f.request("open", "s1", { url: "https://git.example/projects/new" })).result
+    .observation;
+  const project = preview.elements.find((element) => element.name === "Project name");
+  assert.equal(preview.view, "preview");
+  assert.equal(preview.elements[0], project);
+  assert.equal(project.required, true);
+  assert.equal(preview.regions.find((region) => region.id === project.region).name, "Create blank project");
+  assert.equal(preview.next_element_offset, undefined);
+  assert.match(preview.next_step, /selector or query/);
+  assert.ok(JSON.stringify(preview).length <= 3200);
+
+  const query = (await f.request("observe", "s1", { query: "Project name" })).result;
+  assert.equal(query.view, "snapshot");
+  assert.deepEqual(
+    query.elements.map(({ name }) => name),
+    ["Project name"],
+  );
+  assert.deepEqual(
+    query.regions.map(({ name }) => name),
+    ["New project", "Create blank project"],
+  );
+  const input = await f.request("act", "s1", {
+    observation_id: query.observation_id,
+    action: { type: "fill", element_ref: query.elements[0].element_ref, text: "chatgpt_plugin" },
+  });
+  assert.equal(input.result.input_dispatched, true);
+  const feedback = input.result.observation;
+  assert.equal(feedback.view, "changes");
+  assert.deepEqual(feedback.elements.map(({ name }) => name).sort(), [
+    "Create project",
+    "Project name",
+    "Project slug",
+  ]);
+  assert.equal(feedback.elements.find(({ name }) => name === "Project slug").value, "chatgpt_plugin");
+  assert.equal(feedback.elements.find(({ name }) => name === "Create project").disabled, false);
+  assert.equal(feedback.elements.find(({ name }) => name === "Project name").focused, true);
+  assert.ok(feedback.elements.every(({ change, region }) => change === "updated" && region));
+  assert.equal(feedback.next_element_offset, undefined);
+  assert.ok(JSON.stringify(feedback).length <= 3200);
+});
+
+test("expired, unobserved and incomplete page state cannot yield an unchanged action view", async () => {
+  const f = fixture();
+  const open = async () =>
+    (await f.request("open", "s1", { url: "https://example.com/" })).result.observation;
+  const query = async () => (await f.request("observe", "s1", { query: "Save" })).result;
+  const click = async (observation, options = {}) =>
+    (
+      await f.request("act", "s1", {
+        observation_id: observation.observation_id,
+        action: { type: "click", element_ref: observation.elements[0].element_ref },
+        ...options,
+      })
+    ).result;
+  await open();
+  f.advance();
+  assert.equal((await click(await query())).observation.view, "preview");
+
+  const current = await open();
+  assert.equal(
+    (await click(current, { observe_after: false })).invalidated_observation_id,
+    current.observation_id,
+  );
+  assert.equal((await click(await query())).observation.view, "preview");
+
+  const incomplete = await open();
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("capturePageEvidence")
+      ? { result: { value: { text: "Save\nName", truncated: true } } }
+      : send(target, method, params);
+  const feedback = (await click(incomplete)).observation;
+  assert.equal(feedback.view, "preview");
+  assert.equal(feedback.scan.text_limited, true);
+  assert.equal(feedback.removed_count, undefined);
+
+  f.chrome.debugger.sendCommand = async (target, method, params) =>
+    method === "Runtime.evaluate" && params.expression.includes("capturePageEvidence")
+      ? { result: { value: { text: "Save", masked_fields: true } } }
+      : send(target, method, params);
+  const masked = await open();
+  assert.equal(masked.scan.values_limited, true);
+  assert.equal((await click(masked)).observation.view, "preview");
+});
+
+test("a styled checkbox accepts only its own label at the hit point", () => {
+  let hit;
+  const input = {
+    ownerDocument: { elementFromPoint: () => hit },
+    matches: (selector) => selector.includes('type="checkbox"'),
+    contains: () => false,
+  };
+  const label = { localName: "label", control: input };
+  hit = label;
+  assert.equal(hitsInputTarget(input, 8, 8, false), true);
+  assert.equal(hitsInputTarget(input, 8, 8, true), false);
+  hit = { ...label, control: {} };
+  assert.equal(hitsInputTarget(input, 8, 8, false), false);
+  hit = { localName: "a", parentElement: label };
+  assert.equal(hitsInputTarget(input, 8, 8, false), false);
+});
+
+test("reused row references refuse input before click and freshly observed refs remain usable", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  let record = "Alpha";
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: [
+          { nodeId: "row", role: { value: "row" }, name: { value: record }, childIds: ["button"] },
+          { nodeId: "button", role: { value: "button" }, name: { value: "Buy" }, backendDOMNodeId: 99 },
+        ],
+      };
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("captureReferenceGuard"))
+      return { result: { value: record === "Alpha" ? "aaaaaaaaaaaaaaaa" : "bbbbbbbbbbbbbbbb" } };
+    return send(target, method, params);
+  };
+  const click = (observation) =>
+    f.request("act", "s1", {
+      observation_id: observation.observation_id,
+      action: { type: "click", element_ref: observation.elements[0].element_ref },
+      observe_after: false,
+    });
+  const original = (await f.request("open", "s1", { url: "https://shop.example/" })).result.observation;
+  assert.equal(original.regions[0].name, "Alpha");
+  record = "Beta";
+  const stale = await click(original);
+  assert.equal(stale.error.code, "stale_observation");
+  assert.equal(stale.error.input_dispatched, false);
+  assert.ok(!f.calls.some(([method]) => method.startsWith("Input.")));
+  const current = (await f.request("observe")).result;
+  assert.equal(current.regions[0].name, "Beta");
+  assert.equal((await click(current)).result.input_dispatched, true);
 });
 
 test("observe marks text shortened to fit the JSON response budget", async () => {
@@ -4128,14 +4882,18 @@ test("scoped observations share a unique DOM handle across text, AX and pointer 
   const scopes = [];
   f.chrome.debugger.sendCommand = async (target, method, params) => {
     if (method === "Runtime.evaluate" && params.objectGroup?.startsWith("abridge-scope-")) {
-      const node = { isConnected: true, innerText: "Pay" };
+      const node = { isConnected: true, innerText: "Pay", localName: "section", id: "checkout" };
+      const document = {
+        querySelectorAll: (selector) =>
+          selector === "#checkout" ? [node] : selector === ".row" ? [node, other] : [],
+      };
+      node.ownerDocument = document;
+      const other = { ...node, id: "" };
       const value = runInNewContext(params.expression, {
-        document: {
-          querySelectorAll: (selector) =>
-            selector === "#checkout" ? [node] : selector === ".row" ? [node, node] : [],
-        },
+        document,
+        CSS: { escape: (s) => s },
       });
-      return { result: typeof value === "number" ? { value } : { objectId: "scope" } };
+      return { result: typeof value === "object" ? { objectId: "scope" } : { value } };
     }
     if (method === "DOM.describeNode" && params.objectId === "scope") return { node: { backendNodeId: 899 } };
     if (method === "Accessibility.getPartialAXTree") {
@@ -4167,18 +4925,18 @@ test("scoped observations share a unique DOM handle across text, AX and pointer 
     }
     return send(target, method, params);
   };
-  for (const [selector, code] of [
-    [".row", "target_not_unique"],
-    [".gone", "target_missing"],
-  ])
-    assert.equal((await api(f, "observe", { selector })).error.code, code);
+  const ambiguous = await api(f, "observe", { selector: ".row" });
+  assert.equal(ambiguous.error.code, "target_not_unique");
+  assert.match(ambiguous.error.message, /2 .*"#checkout"/);
+  assert.doesNotMatch(ambiguous.error.message, /Pay/);
+  assert.equal((await api(f, "observe", { selector: ".gone" })).error.code, "target_missing");
   const obs = (await f.request("observe", "s1", { selector: "#checkout" })).result;
   assert.equal(obs.text, "Pay");
   assert.deepEqual(
     obs.elements.map((item) => item.name),
     ["Pay"],
   );
-  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get("e1"), 901);
+  assert.equal(f.bridge.tabs.tasks.get("s1").observation.refs.get("e1").backendNodeId, 901);
   assert.deepEqual(scopes, ["scope", "scope", "scope"]);
   assert.equal(
     f.calls.some(([method]) => method === "Accessibility.getFullAXTree"),
@@ -4327,7 +5085,7 @@ test("only truncated direct navigation previews suggest one available main scope
   assert.match(hinted.next_step, /browser_observe with selector="main"/);
   assert.ok(JSON.stringify(hinted).length <= 3200);
   const plain = (await f.request("observe", "s1")).result;
-  assert.doesNotMatch(plain.next_step, /For the main content/);
+  assert.doesNotMatch(plain.next_step ?? "", /For the main content/);
   for (const unavailable of ["multiple", "modal", "aria-hidden", "inert", "hidden"]) {
     mode = unavailable;
     barrier = ["inert", "aria-hidden"].includes(unavailable) ? main : null;
@@ -4362,7 +5120,7 @@ test("only truncated direct navigation previews suggest one available main scope
   navigation.responseStatus = 410;
   const changed = (await f.request("open", "s1", { url: document.URL })).result.observation;
   assert.equal(changed.document_http_status, 410);
-  assert.equal(changed.unchanged, false);
+  assert.equal(changed.view, "preview");
   assert.equal((await f.request("observe", "s1")).result.document_http_status, undefined);
 
   document.URL = "https://example.com/";
@@ -4396,6 +5154,8 @@ test("scoped observation pagination tells the caller to reuse its selector", asy
     if (method === "Runtime.evaluate" && params.objectGroup?.startsWith("abridge-scope-"))
       return { result: { objectId: "main" } };
     if (method === "DOM.describeNode" && params.objectId === "main") return { node: { backendNodeId: 499 } };
+    if (method === "DOM.describeNode" && params.backendNodeId >= 500)
+      return { node: { attributes: ["href", "https://example.com/items/" + params.backendNodeId] } };
     if (method === "Accessibility.getPartialAXTree")
       return {
         nodes: [
@@ -4411,4 +5171,64 @@ test("scoped observation pagination tells the caller to reuse its selector", asy
   assert.equal(result.elements_total, 90);
   assert.equal(result.next_element_offset, result.elements_returned);
   assert.match(result.next_step, /same selector and query and element_offset=next_element_offset/);
+});
+
+test("a field outside the DOM scan cannot expose a masked value via AX or query", async () => {
+  const f = fixture();
+  const send = f.chrome.debugger.sendCommand;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: [
+          {
+            backendDOMNodeId: 100,
+            role: { value: "textbox" },
+            name: { value: "PIN" },
+            value: { value: "hidden-phrase" },
+          },
+        ],
+      };
+    if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("canReadValue"))
+      return { result: { value: false } };
+    return send(target, method, params);
+  };
+  const preview = (await f.request("open", "s1", { url: "https://example.com/" })).result.observation;
+  assert.equal(preview.scan.values_limited, true);
+  assert.equal(preview.elements[0].name, "PIN");
+  assert.ok(!JSON.stringify(preview).includes("hidden-phrase"));
+  const matches = (await f.request("observe", "s1", { query: "hidden-phrase" })).result;
+  assert.equal(matches.elements_total, 0);
+});
+
+test("a disappearing row retries the observation without clicking twice", async () => {
+  const f = fixture();
+  const open = (await f.request("open", "s1", { url: "https://example.com/" })).result.observation;
+  const send = f.chrome.debugger.sendCommand;
+  let captures = 0;
+  f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree")
+      return {
+        nodes: [
+          { nodeId: "1", role: { value: "row" }, name: { value: "New" }, childIds: ["2"] },
+          { nodeId: "2", role: { value: "button" }, name: { value: "Edit" }, backendDOMNodeId: 102 },
+        ],
+      };
+    if (method === "DOM.resolveNode" && params.backendNodeId === 102 && ++captures === 1)
+      throw Error("No node with given id found");
+    return send(target, method, params);
+  };
+  const acted = (
+    await f.request("act", "s1", {
+      observation_id: open.observation_id,
+      action: { type: "click", element_ref: open.elements[0].element_ref },
+    })
+  ).result;
+  assert.equal(captures, 2);
+  assert.equal(acted.observation.elements[0].name, "Edit");
+  assert.equal(
+    f.calls.filter(
+      ([method, , params]) => method === "Input.dispatchMouseEvent" && params.type === "mousePressed",
+    ).length,
+    1,
+  );
 });

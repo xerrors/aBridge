@@ -1,4 +1,80 @@
 import type { AXNode, TaskTab, TaskTabs } from "./task-tabs.js";
+import { referenceId } from "@abridge/protocol";
+
+// An AX field may be inside a closed shadow root, outside the DOM text scan.
+// Check its actual node before letting the value reach search, display or Diff.
+function canReadValue(this: Element) {
+  if (!this.isConnected || this.matches('input[type="password"],input[type="hidden"]')) return false;
+  const mask = this.ownerDocument.defaultView
+    ?.getComputedStyle(this)
+    .getPropertyValue("-webkit-text-security");
+  return mask === "none" || mask === "";
+}
+
+// Return only a boolean for live, visible, editable text fields in a native form.
+export function isEmptyFormField(this: HTMLInputElement | HTMLTextAreaElement) {
+  if (
+    !this.isConnected ||
+    !this.form ||
+    this.readOnly ||
+    this.matches(":disabled") ||
+    !this.matches(
+      'textarea,input:is([type="text"],[type="url"],[type="email"],[type="tel"],[type="search"],[type="number"],:not([type]))',
+    ) ||
+    this.closest('[hidden],[inert],[aria-hidden="true"]') ||
+    !this.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  )
+    return false;
+  const mask = this.ownerDocument.defaultView
+    ?.getComputedStyle(this)
+    .getPropertyValue("-webkit-text-security");
+  return (mask === "none" || mask === "") && this.value === "";
+}
+
+export async function requiresValueMask(tabs: TaskTabs, page: TaskTab, nodes: AXNode[], deadline: number) {
+  const fields = new Set<number>();
+  for (const node of nodes) {
+    const editable = node.properties?.some(({ name, value }) => name === "editable" && value?.value);
+    const field = /^(textbox|searchbox|combobox|spinbutton)$/i.test(String(node.role?.value));
+    // Static text inherits "editable" from its field but has no style of its own.
+    if (node.ignored || /^(statictext|inlinetextbox)$/i.test(String(node.role?.value))) continue;
+    if (!(field ? node.value?.value : editable)) continue;
+    if (!node.backendDOMNodeId) return true;
+    fields.add(node.backendDOMNodeId);
+    if (fields.size > 12) return true;
+  }
+  if (!fields.size) return false;
+  const objectGroup = "abridge-fields-" + referenceId("obs");
+  try {
+    const checks = await Promise.allSettled(
+      [...fields].map(async (backendNodeId) => {
+        const { object } = await tabs.command(
+          page,
+          "DOM.resolveNode",
+          { backendNodeId, objectGroup },
+          deadline,
+        );
+        if (!object?.objectId) return false;
+        const result = await tabs.command(
+          page,
+          "Runtime.callFunctionOn",
+          {
+            objectId: object.objectId,
+            functionDeclaration: canReadValue.toString(),
+            returnByValue: true,
+          },
+          deadline,
+        );
+        return !result.exceptionDetails && result.result?.value === true;
+      }),
+    );
+    return checks.some((check) => check.status === "rejected" || !check.value);
+  } finally {
+    await tabs
+      .command(page, "Runtime.releaseObjectGroup", { objectGroup }, performance.now() + 500)
+      .catch(() => {});
+  }
+}
 
 // queryAXTree waits for a paint that a background tab may never receive.
 // Partial trees also contain ancestors. Follow only the selected node's children.

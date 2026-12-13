@@ -304,7 +304,7 @@ test("real MCP + WebSocket: all 23 tools, direct shell result, idempotency, yiel
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
     });
     const listed = (await list.json()) as {
-      result: { tools: { name: string; inputSchema: unknown }[] };
+      result: { tools: { name: string; inputSchema: { properties?: Record<string, unknown> } }[] };
     };
     assert.equal(listed.result.tools.length, 23);
     const toolNames = listed.result.tools.map((tool) => tool.name);
@@ -313,6 +313,20 @@ test("real MCP + WebSocket: all 23 tools, direct shell result, idempotency, yiel
     assert.ok(toolNames.includes("operation_cancel"));
     assert.ok(!toolNames.includes("command_status"));
     assert.ok(!toolNames.includes("command_cancel"));
+    for (const [name, defaultWaitSeconds] of [
+      ["browser_exec", 15],
+      ["command_execute", 15],
+      ["operation_status", 15],
+    ] as const) {
+      const schema = listed.result.tools.find((tool) => tool.name === name)?.inputSchema.properties
+        ?.wait_seconds as Record<string, unknown> | undefined;
+      assert.ok(schema, name);
+      assert.deepEqual(
+        [schema.type, schema.default, schema.minimum, schema.maximum],
+        ["number", defaultWaitSeconds, 0, 30],
+        name,
+      );
+    }
 
     let patterns = 0;
     const checkPatterns = (value: unknown, location: string): void => {

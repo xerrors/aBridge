@@ -209,7 +209,9 @@ macOS 窗口观察的 `keyboard_focus` 分别报告已确认的窗口和接收�
 
 动作后的等待计入现有预算，暂停、取消或关闭会话可以打断等待。动作已经投递时，结果会保留执行状态。后观察显示页面仍在加载时，继续观察同一目标。
 
-浏览器观察的 JSON 文本预算约为 7,000 字符，图片有独立预算。正文优先，最多 4,000 字符，剩余空间留给控件和链接。`query` 对正文和控件做忽略大小写的子串匹配，接受一个非空字符串或 1–20 个非空字符串，数组中任一项命中即可。每项最多 200 字符，总长最多 2,000 字符。匹配会去重，截断信息说明本次扫描的范围。链接中的 `target` 是站点声明，实际打开的子标签见 `opened_tabs`。
+扩展从 Chrome 的无障碍树提取控件、状态与所属区域，用 DOM 补充可见正文和链接信息。每个任务页单独维护整页比较基准和当前操作引用。局部查询与翻页不会替换整页基准。动作后的变化视图提供当前可用的控件，调用方无需拼接历史结果。导航或文档失效时丢弃基准，Server 沿用操作结果缓存，不保存页面历史。
+
+自动预览的 JSON 预算约为 3,200 字符，主动观察约为 7,000 字符，图片有独立预算。`query` 对正文和控件做忽略大小写的子串匹配，接受一个非空字符串或 1–20 个非空字符串，数组中任一项命中即可。每项最多 200 字符，总长最多 2,000 字符。匹配会去重，截断信息说明本次扫描的范围。链接中的 `target` 是站点声明，实际打开的子标签见 `opened_tabs`。
 
 直接工具与脚本中的 `page` 共用主任务页。`browser.pages()` 列出本会话拥有的标签，`browser.page(id)` 取得其中一页。页面身份不随窗口焦点切换。观察引用还绑定具体文档，最长有效 60 秒，动作或导航后需要刷新。`page.goto` 只返回导航信息。可用 `page.observe({selector})` 观察一个容器，或用 `page.read` 分页读取正文和表格。
 
@@ -217,7 +219,7 @@ macOS 窗口观察的 `keyboard_focus` 分别报告已确认的窗口和接收�
 
 `page.cdp.send` 与 `page.cdp.subscribe` 共用扩展的调试连接。支持的命令和事件见 `packages/protocol/src/browser-api.ts`。扩展负责选择调试目标和管理事件开关。同一标签的首个网络订阅启用 Network，最后一个关闭后停用。读取订阅会取走未读事件并报告丢失条数。
 
-执行期间可用 `browser_state` 查询主任务页，`operation_status` 查询原操作，`operation_cancel` 请求取消。脚本默认时限 20 秒，最长 120 秒。Server 按单调时钟确定截止时间，每次派发求值时把剩余时长传给设备。显式设置单步时限时取较短值。设备的准备和执行共用收到的时长。MCP 默认等待 15 秒，等待结束不会中止脚本。脚本仍在运行时，这次等待超时和已授权的 `operation_status` 都保持 `dispatched`，并附带 `progress`。`steps_completed` 只计已确认成功的步骤；回执已到而脚本尚未继续时也计入，且只计一次。`remaining_ms` 是 `timeout_ms` 剩余的毫秒。有步骤正在执行时带 `method`，否则省略。`progress.output` 是本轮 `console.log` 的最近文本，最多 8 行、共 800 字符；被截断时带 `output_truncated: true`，没有日志则省略。进行中的快照没有 `failed_step`，也不包含代码、`state` 或其他虚拟机数据。进入终态后不再附带 `progress`，回执仍是原来的 `result`。`failed_step` 只描述已经结束且未确认成功的步骤。非浏览器工具不附带 `progress`。已知步骤错误可在代码里捕获。设备确认页面脚本已提交、显式单步时限先到期时，脚本也可以捕获该错误后检查页面。其他结果未知会停止后续派发。QuickJS 报错可带 `last_completed_step`，记录已经返回的最后一个步骤及其输入回执。已完成的动作保留执行回执，后续观察失败另记 `observation_error`。示例与限制见[浏览器客户端](browser-profile-design.md)。
+执行期间可用 `browser_state` 查询主任务页，`operation_status` 查询原操作，`operation_cancel` 请求取消。脚本默认时限 20 秒，最长 120 秒。Server 按单调时钟确定截止时间，每次派发求值时把剩余时长传给设备。显式设置单步时限时取较短值。设备的准备和执行共用收到的时长。`browser_exec` 的 `wait_seconds` 只控制 HTTP 回执等待时间，默认 15 秒，范围为 0–30 秒。等待到期且脚本仍在运行时，回执返回原 `operation_id`，脚本继续运行。此时 `browser_exec` 和已授权的 `operation_status` 回执均为 `dispatched`，并附带 `progress`。`steps_completed` 只计已确认成功的步骤；回执已到而脚本尚未继续时也计入，且只计一次。`remaining_ms` 是 `timeout_ms` 剩余的毫秒。有步骤正在执行时带 `method`，否则省略。`progress.output` 是本轮 `console.log` 的最近文本，最多 8 行、共 800 字符；被截断时带 `output_truncated: true`，没有日志则省略。进行中的快照没有 `failed_step`，也不包含代码、`state` 或其他虚拟机数据。进入终态后不再附带 `progress`，回执仍是原来的 `result`。`failed_step` 只描述已经结束且未确认成功的步骤。非浏览器工具不附带 `progress`。已知步骤错误可在代码里捕获。设备确认页面脚本已提交、显式单步时限先到期时，脚本也可以捕获该错误后检查页面。其他结果未知会停止后续派发。QuickJS 报错可带 `last_completed_step`，记录已经返回的最后一个步骤及其输入回执。已完成的动作保留执行回执，后续观察失败另记 `observation_error`。示例与限制见[浏览器客户端](browser-profile-design.md)。
 
 ## Shell、文件与结果
 

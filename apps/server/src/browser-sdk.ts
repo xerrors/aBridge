@@ -543,9 +543,9 @@ function installBrowserSdk(
     "page.screenshot":
       "display(await page.screenshot({selector?})) or display(await page.screenshot({clip:{x,y,width,height}})). Display a screenshot in the same call.",
     "page.act":
-      "await page.act({observation_id,action:{type:'click',element_ref}}). Set observe_after:true for a preview. input_dispatched reports delivery. form.event reports native submit or invalid. Verify the saved result outside the draft.",
+      "await page.act({observation_id,action:{type:'click',element_ref}}). Set observe_after:true for a preview or local changes. Use only the returned observation_id and refs, even when view is unchanged. input_dispatched reports delivery. form.event reports native submit or invalid. Verify the saved result outside the draft.",
     "page.observe":
-      "await page.observe({selector?,query?,element_offset?,screenshot?}) → text and controls with observation_id. selector must identify one container. Use page.act({observation_id,action:{type:'click',element_ref}}) before navigation or another action.",
+      "await page.observe({selector?,query?,element_offset?,screenshot?}) → independent snapshot with text, elements and observation_id. Follow element.region via regions[].parent for context. selector must identify one container. Use page.act({observation_id,action:{type:'click',element_ref}}) before navigation or another action.",
     "page.locator":
       "page.locator(css | {role,name,within?}) resolves one target per action. click({hold_ms?,verify?}), fill(text), press(key), select(values), hover(), scroll(deltaY,deltaX?). CSS also supports read(), waitFor(), count() and top-level screenshot(). count() is a read-only CSS query and returns how many elements match, including 0. It does not accept a function or expression. Invalid CSS is invalid_selector and leaves the page unchanged. count() keeps the current observation and does not extend the lifetime of references. page.evaluate, page.$eval, and page.$$eval may write; once submitted they drop observation references. count() does not change the one-target action. Inspect verification.matched before writing again.",
     "page.read":

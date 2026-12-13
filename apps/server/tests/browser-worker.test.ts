@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "../src/server.js";
-import { deviceHelloSchema, operationFrameSchema, PROTOCOL_VERSION } from "@abridge/protocol";
+import {
+  type BrowserObservation as Observation,
+  deviceHelloSchema,
+  operationFrameSchema,
+  PROTOCOL_VERSION,
+} from "@abridge/protocol";
 import type { JsonObject } from "../src/types.js";
 import { browserWorkerFixture, SCREENSHOT } from "./fixtures/browser-worker.js";
 
 type Content = { type: string; text?: string; data?: string; mimeType?: string };
-type Observation = {
-  observation_id: string;
-  elements: { element_ref: string; role: string; name: string; value?: string }[];
-  text: string;
-};
 type OperationResult = {
   status: string;
   operation_id: string;
@@ -111,7 +111,11 @@ test(
     assert.equal(opened.value.status, "executed");
     const first = opened.value.result.observation;
     assert.ok(first?.observation_id, "Default open must return an actual bridge observation");
-    assert.equal(first.elements.find((item) => item.role === "textbox")?.name, "Message");
+    assert.equal(first.view, "preview");
+    const field = first.elements.find((item) => item.role === "textbox");
+    assert.ok(field?.region);
+    assert.equal(first.regions?.find((region) => region.id === field.region)?.name, "Compose");
+    assert.equal(field.name, "Message");
     assert.equal(worker.tabs.size, 2);
     const aTab = Number(opened.value.result.tab_id);
     assert.notEqual(aTab, 1);
@@ -147,6 +151,7 @@ test(
     assert.equal(worker.tabs.get(aTab)?.text, input);
     const filledObservation = filled.value.result.observation;
     assert.ok(filledObservation?.observation_id);
+    assert.notEqual(filledObservation.observation_id, first.observation_id);
     assert.equal(filledObservation.elements.find((item) => item.role === "textbox")?.value, input);
     const fillCommand = worker.commands.find((command) => command.method === "Input.insertText");
     assert.ok(fillCommand);
@@ -195,8 +200,11 @@ test(
       1,
     );
     assert.equal(
-      worker.commands.filter((command) => command.method === "Runtime.callFunctionOn").at(-1)!.params
-        .objectId,
+      worker.commands.findLast(
+        (command) =>
+          command.method === "Runtime.callFunctionOn" &&
+          String(command.params.functionDeclaration).includes("function prepareInput"),
+      )!.params.objectId,
       `${aTab}:8`,
     );
     for (const frame of worker.incoming.filter((frame) => frame.type === "dispatch")) {
@@ -215,6 +223,7 @@ test(
       session_id: a.id,
     });
     const actionObservation = beforeAction.value.result;
+    assert.equal(actionObservation.view, "snapshot");
     const actionParameters = {
       observation_id: actionObservation.observation_id,
       action: {

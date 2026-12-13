@@ -360,7 +360,7 @@ class Invocation {
               error.message === "'setTimeout' is not defined"
             )
               throw new Error(
-                "setTimeout is unavailable in QuickJS. Use await page.wait({selector: '#ready'}) for a condition or await page.sleep(ms) for a delay.",
+                "setTimeout is unavailable in QuickJS. Use await page.wait({selector: '#ready'}) for a condition or await page.sleep(ms) for a delay (0–10000 integer milliseconds).",
               );
             exhausted =
               typeof error === "object" &&

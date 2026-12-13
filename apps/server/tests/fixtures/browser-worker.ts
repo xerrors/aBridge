@@ -220,12 +220,26 @@ export function browserWorkerFixture(
           return {
             nodes: [
               {
+                nodeId: "form",
+                childIds: ["message", "submit"],
+                role: { value: "form" },
+                name: { value: "Compose" },
+              },
+              {
+                nodeId: "message",
+                parentId: "form",
                 backendDOMNodeId: 7,
                 role: { value: "textbox" },
                 name: { value: "Message" },
                 value: { value: tab.text },
               },
-              { backendDOMNodeId: 8, role: { value: "button" }, name: { value: "Submit" } },
+              {
+                nodeId: "submit",
+                parentId: "form",
+                backendDOMNodeId: 8,
+                role: { value: "button" },
+                name: { value: "Submit" },
+              },
             ],
           };
         if (method === "DOM.resolveNode")
