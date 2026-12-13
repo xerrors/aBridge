@@ -1,0 +1,46 @@
+{
+  "chrome": "/path/to/chrome-linux64/chrome",
+  "extension": "../../dist/browser",
+  "model": {
+    "baseUrl": "https://model.example/v1",
+    "id": "deepseek-v4.1-flash",
+    "apiKeyEnv": "WEBARENA_MODEL_KEY"
+  },
+  "slots": [
+    {
+      "server_url": "http://127.0.0.1:28765",
+      "device_id": "<browser-device-id-0>",
+      "device_key_env": "WEBARENA_DEVICE_KEY_0",
+      "agent_key_env": "WEBARENA_AGENT_KEY_0",
+      "site_options": {
+        "shopping": {
+          "container_name": "abridge-webarena-0-shopping",
+          "port": 27770,
+          "env_ctrl_port": 27771
+        },
+        "shopping_admin": {
+          "container_name": "abridge-webarena-0-shopping_admin",
+          "port": 27780,
+          "env_ctrl_port": 27781
+        },
+        "reddit": {
+          "container_name": "abridge-webarena-0-reddit",
+          "port": 29999,
+          "env_ctrl_port": 29998
+        },
+        "gitlab": {
+          "container_name": "abridge-webarena-0-gitlab",
+          "port": 28023,
+          "env_ctrl_port": 28024
+        },
+        "wikipedia": {
+          "container_name": "abridge-webarena-0-wikipedia",
+          "port": 28880,
+          "env_ctrl_port": 28881,
+          "data_dir": "./wikipedia"
+        }
+      }
+    }
+  ],
+  "playwright_mcp": "./node_modules/@playwright/mcp/cli.js"
+}

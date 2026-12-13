@@ -415,9 +415,10 @@ export class BrowserDeviceClient {
     this.cancelledOperations.add(id);
     // Discard only the task page owned by this executing operation. The control
     // session remains usable; a caller must observe/open again after an unknown result.
-    if (this.executingOperations.get(sessionId) === id) await this.bridge.close(sessionId);
+    if (this.executingOperations.get(sessionId) === id) await this.bridge.cancel(sessionId, id);
   }
   private async dispatch(connection: WebSocket, message: DeviceDispatchEnvelope) {
+    const receivedAt = performance.now();
     const id = message.operation_id,
       startedGeneration = this.generation,
       journal = this.journal;
@@ -454,6 +455,7 @@ export class BrowserDeviceClient {
           "browser_wait",
           "browser_evaluate",
           "browser_locate_act",
+          "browser_api",
           "browser_state",
         ].includes(message.tool) ||
         !message.arguments ||
@@ -522,6 +524,8 @@ export class BrowserDeviceClient {
         method: message.tool.slice(8),
         session_id: message.session_id,
         params: message.arguments,
+        allowLargeEvaluationReceipt: message.browser_eval_large_receipt === true,
+        receivedAt,
         isCancelled: () => this.cancelledOperations.has(id),
         // A new admission takes ownership even if the previous receipt is still saving.
         // Concurrent metadata reads never own the task tab.

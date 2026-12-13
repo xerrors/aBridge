@@ -38,16 +38,18 @@ function fixture(navigationTimeout = 15000) {
       onDetach: detached,
       attach: async () => {},
       detach: async () => {},
-      async sendCommand(_target, method) {
+      async sendCommand(_target, method, params) {
         if (method === "Accessibility.getFullAXTree") {
           if (writes) readsAfterWrite++;
           return { nodes: [{ backendDOMNodeId: 1, role: { value: "button" }, name: { value: "Update" } }] };
         }
         if (method === "Runtime.evaluate") return { result: { value: { text: state, base_uri: tab.url } } };
         if (method === "DOM.resolveNode") return { object: { objectId: "update-button" } };
+        if (method === "Runtime.callFunctionOn" && params.functionDeclaration.includes("pointerStillHits"))
+          return { result: { value: true } };
         if (method === "Runtime.callFunctionOn") return { result: { value: { x: 10, y: 10 } } };
         if (method === "Input.dispatchMouseEvent") {
-          if (arguments[2]?.type !== "mouseReleased") return {};
+          if (params.type !== "mouseReleased") return {};
           writes++;
           setTimeout(() => {
             state = "after";
@@ -112,7 +114,10 @@ test("custom wait also delays text observations; zero and observe_after=false sk
     if (params.observe_after === false) {
       assert.equal(other.reads(), 0);
       assert.equal(result.result.observation, undefined);
-    } else assert.equal(result.result.observation.text, "before");
+    } else {
+      assert.equal(result.result.observation.view, "unchanged");
+      assert.equal(Buffer.from(result.result.observation.image_base64, "base64").toString(), "before");
+    }
   }
 });
 

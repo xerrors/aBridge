@@ -1,3 +1,11 @@
+import { browserApiSchema } from "./browser-api.js";
+export * from "./browser-api.js";
+export type {
+  BrowserObservation,
+  BrowserObservationView,
+  BrowserRegion,
+  BrowserElement,
+} from "./browser-observation.js";
 import { portable } from "./portable.js";
 /** Shared wire contract. Product implementations consume these definitions. */
 import { z } from "zod";
@@ -117,6 +125,7 @@ export const TOOL_CAPABILITIES = {
   browser_wait: "browser",
   browser_evaluate: "browser",
   browser_exec: "browser",
+  browser_api: "browser",
   browser_locate_act: "browser",
   browser_state: "browser",
   command_execute: "shell",
@@ -367,6 +376,7 @@ const browserPageStateSchema = z.object({
   title: z.string().max(200).optional(),
 });
 export const operationErrorSchema = operationErrorDetailSchema.extend({
+  input_dispatched: z.union([z.literal(false), z.literal("unknown")]).optional(),
   hint: z.string().max(240).optional(),
   page: browserPageStateSchema.optional(),
   desktop: z
@@ -393,6 +403,14 @@ export const browserStepFailureSchema = z.object({
   error: operationErrorSchema,
 });
 export type BrowserStepFailure = z.infer<typeof browserStepFailureSchema>;
+export const browserCompletedStepSchema = browserStepFailureSchema
+  .pick({ operation_id: true, method: true })
+  .extend({
+    input_dispatched: z.literal(true).optional(),
+    form_event: z.enum(["invalid", "submit", "unconfirmed"]).optional(),
+    verification_matched: z.boolean().optional(),
+  });
+export type BrowserCompletedStep = z.infer<typeof browserCompletedStepSchema>;
 export const browserQuerySchema = z.union([
   z.string().trim().min(1).max(200),
   z
@@ -422,7 +440,13 @@ const browserSelectSchema = z
   .object({
     type: z.literal("select"),
     element_ref: elementRefSchema,
-    values: z.array(z.string().max(60000)).min(1).max(100),
+    values: z
+      .array(z.string().max(60000))
+      .min(1)
+      .max(100)
+      .describe(
+        "Native SELECT option values. Labels can differ. For custom menus click the control and its option.",
+      ),
   })
   .strict();
 const browserScrollSchema = z
@@ -445,15 +469,19 @@ export const browserReadSchema = z
   .object({
     frame_selector: z.string().min(1).max(2000).optional(),
     mode: z
-      .enum(["text", "tables"])
+      .enum(["text", "tables", "fields"])
       .optional()
-      .describe("Defaults to text on a new read, or the saved format when continuing a snapshot."),
+      .describe("Text or tables use snapshots. Fields reads live form values within a unique selector."),
     snapshot_id: snapshotIdSchema.optional(),
     offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).default(0),
     limit: z.number().int().min(1).max(24000).default(12000),
     selector: z.string().min(1).max(2000).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (a) => a.mode !== "fields" || (a.selector !== undefined && a.snapshot_id === undefined && a.offset === 0),
+    "Fields requires a selector and reads live values without a snapshot or offset",
+  );
 export const browserWaitSchema = z
   .object({
     frame_selector: z.string().min(1).max(2000).optional(),
@@ -468,7 +496,10 @@ export const browserWaitSchema = z
     timeout_ms: z.number().int().min(0).max(20000).default(10000),
   })
   .strict()
-  .refine((a) => Boolean(a.selector) || Boolean(a.text), "Use selector or text")
+  .refine(
+    (a) => Boolean(a.selector) || Boolean(a.text),
+    "Provide selector or text to wait for. timeout_ms is only a deadline.",
+  )
   .refine(
     (a) => a.state !== "value" || (a.selector !== undefined && a.value !== undefined),
     "Value wait requires selector and value",
@@ -498,20 +529,34 @@ export const browserLocateActSchema = z
     ]),
   })
   .strict();
+export const BROWSER_EXEC_MAX_MS = 120000;
+export const BROWSER_EVALUATE_DEFAULT_MS = 10000;
+export const BROWSER_EVALUATE_RESULT_BYTES = 512 * 1024;
+export const BROWSER_EXEC_VALUE_PREVIEW_CHARS = 24000;
 export const browserEvaluateSchema = z
   .object({
     frame_selector: z.string().min(1).max(2000).optional(),
     expression: z.string().min(1).max(65536),
-    timeout_ms: z.number().int().min(1).max(20000).default(10000),
+    timeout_ms: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe("Optional page deadline in milliseconds, capped by the enclosing browser execution."),
   })
   .strict();
 export const browserStateSchema = z.object({}).strict();
 export const browserExecSchema = z
   .object({
-    code: z.string().min(1).max(65536),
-    timeout_ms: z.number().int().min(1).max(120000).default(20000),
+    code: z.string().min(1).max(65536).optional(),
+    reset: z
+      .literal(true)
+      .optional()
+      .describe("Clear the idle runtime and its subscriptions, keeping task tabs. Omit code."),
+    timeout_ms: z.number().int().min(1).max(BROWSER_EXEC_MAX_MS).default(20000),
   })
-  .strict();
+  .strict()
+  .refine((a) => (a.code !== undefined) !== Boolean(a.reset), "Provide code or reset:true, never both");
 export type ComputerAction = z.infer<typeof computerActionSchema>;
 export type BrowserAction = z.infer<typeof browserActionSchema>;
 
@@ -598,8 +643,10 @@ export const computerActSchema = portable(
 export const browserOpenSchema = z
   .object({ url: z.string().min(1).max(8192), screenshot: z.boolean().default(false) })
   .strict();
+export const browserNavigateSchema = browserOpenSchema.extend({ observe_after: z.boolean().optional() });
 export const browserObserveSchema = z
   .object({
+    selector: z.string().min(1).max(2000).optional(),
     screenshot: z.boolean().default(false),
     query: browserQuerySchema.optional(),
     element_offset: z
@@ -684,6 +731,7 @@ export const toolArgumentSchemas = {
   browser_wait: browserWaitSchema,
   browser_evaluate: browserEvaluateSchema,
   browser_exec: browserExecSchema,
+  browser_api: browserApiSchema,
   browser_locate_act: browserLocateActSchema,
   browser_state: browserStateSchema,
   command_execute: commandExecuteSchema,
@@ -708,6 +756,7 @@ export const deviceToolRequestSchema = z.discriminatedUnion("tool", [
   toolRequest("browser_wait"),
   toolRequest("browser_evaluate"),
   toolRequest("browser_exec"),
+  toolRequest("browser_api"),
   toolRequest("browser_locate_act"),
   toolRequest("browser_state"),
   toolRequest("command_execute"),
@@ -734,6 +783,7 @@ export const deviceDispatchEnvelopeSchema = z
     session_id: z.string().min(1),
     tool: z.string(),
     arguments: z.record(z.string(), z.unknown()),
+    browser_eval_large_receipt: z.literal(true).optional(),
     expires_at: z.number().finite(),
   })
   .passthrough();

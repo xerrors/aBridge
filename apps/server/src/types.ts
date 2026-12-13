@@ -62,6 +62,16 @@ export interface Operation {
   created_at: number;
   finished_at: number | null;
 }
+/** Live facts for a browser_exec that is still running. A terminal receipt leaves this off. */
+export interface BrowserExecProgress {
+  steps_completed: number;
+  remaining_ms: number;
+  /** In-flight browser step. Absent during page.sleep and between steps. */
+  method?: string;
+  /** Newest console lines: at most 8, totaling at most 800 Unicode code points. */
+  output?: string[];
+  output_truncated?: true;
+}
 export interface OperationResponse extends JsonObject {
   operation_id: string;
   status: OperationState | "cancel_requested";
@@ -69,6 +79,7 @@ export interface OperationResponse extends JsonObject {
   error?: OperationError;
   session?: SessionInfo;
   output?: { stdout: string; stderr: string };
+  progress?: BrowserExecProgress;
 }
 
 /** Transport owns bounded I/O. Domain state never imports a WebSocket framework. */

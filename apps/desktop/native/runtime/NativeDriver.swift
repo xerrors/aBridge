@@ -740,10 +740,11 @@ actor NativeDriver: DesktopNativeDriver {
         let blockers = hits.prefix { $0.id != id }.filter { foreground || $0.pid == pid }
         // Dock can publish a full-screen WindowServer frame for an overlay. Require
         // a separate AX hit on the focused window before disregarding that frame.
+        let targetDisplay = display
         func isDockOverlay(_ window: ScreenWindow) -> Bool {
             guard foreground, let owner = pid_t(exactly: window.pid) else { return false }
             return window.layer == CGWindowLevelForKey(.dockWindow)
-                && window.frame == CGDisplayBounds(display)
+                && window.frame == CGDisplayBounds(targetDisplay)
                 && NSRunningApplication(processIdentifier: owner)?.bundleIdentifier == "com.apple.dock"
         }
         let onlyDockOverlay = !blockers.isEmpty && blockers.allSatisfy(isDockOverlay)

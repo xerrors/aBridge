@@ -8,6 +8,7 @@ export async function browserTasks() {
 <h1>Browser execution fixture</h1><p>Orchid alpha marker</p><p>Violet beta marker</p><button>Orchid Violet control</button><a href="/destination" target="_blank">Violet destination</a><input id="name" aria-label="Name"><input id="qty" aria-label="Quantity">
 <input id="number" type="number" value="123"><input id="email" type="email" value="old@example.com">
 <select id="city"><option value="sh">Shanghai</option><option value="bj">Beijing</option></select>
+<form id="draft"><input name="draft_url" aria-label="Draft URL"><input name="draft_secret" aria-label="Draft password" type="password"><input name="draft_value" aria-label="Draft name" value="Existing"></form>
 <button id="save">Save</button><button id="later">Load delayed</button><output id="status">Idle</output>
 <div id="like" title="点赞（Q）" style="width:100px;height:40px;cursor:pointer">1.7万</div>
 <table id="table"><tr><th>Item</th><th>Price</th></tr><tr><td>Apple</td><td>12</td></tr><tr><td>Pear</td><td>15</td></tr></table>

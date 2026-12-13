@@ -1,7 +1,8 @@
 /** Bounded, read-only discovery of visible pointer affordances absent from semantic AX controls. */
-export function capturePointerTargets() {
+export function capturePointerTargets(root: Element = document.body, afterScroll = false) {
+  const visible: Element[] = [];
   const targets: HTMLElement[] = [];
-  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let scanned = 0,
     truncated = false;
   while (walker.nextNode()) {
@@ -11,7 +12,17 @@ export function capturePointerTargets() {
     }
     const el = walker.currentNode as HTMLElement;
     if (["SCRIPT", "STYLE", "NOSCRIPT", "IFRAME", "CANVAS", "OBJECT", "EMBED"].includes(el.tagName)) continue;
-    if (el.closest("button,a,input,select,textarea,[role='button'],[role='link']")) continue;
+    const control = el.closest("button,a,input,select,textarea,[role='button'],[role='link']");
+    if (control) {
+      if (afterScroll && control === el && visible.length < 12) {
+        const rect = el.getBoundingClientRect();
+        const x = rect.left + rect.width / 2,
+          y = rect.top + rect.height / 2;
+        const hit = rect.width && rect.height && document.elementFromPoint(x, y);
+        if (hit && el.contains(hit)) visible.push(el);
+      }
+      continue;
+    }
     const style = getComputedStyle(el);
     if (
       style.cursor !== "pointer" ||
@@ -50,7 +61,7 @@ export function capturePointerTargets() {
     }
     targets.push(el);
   }
-  return { targets, truncated };
+  return { targets, truncated, ...(visible.length ? { visible } : {}) };
 }
 /** Metadata is read from the same element handle later bound to the action reference. */
 export function pointerTargetDetails(this: HTMLElement) {
@@ -119,7 +130,14 @@ export function hitsInputTarget(element: Element, x: number, y: number, exact: b
   for (;;) {
     const root = (expected.getRootNode?.() ?? doc) as Document | ShadowRoot;
     const hit = root.elementFromPoint(x, y);
-    if (!hit || (hit !== expected && (exact || !expected.contains(hit)))) return false;
+    // Styled checkboxes and radios can put their own label over the native control.
+    // Accept only the label itself, never a link or another descendant inside it.
+    const ownLabel =
+      !exact &&
+      hit?.localName === "label" &&
+      (hit as HTMLLabelElement).control === expected &&
+      expected.matches('input[type="checkbox"],input[type="radio"]');
+    if (!hit || (hit !== expected && !ownLabel && (exact || !expected.contains(hit)))) return false;
     if (root === doc) return true;
     const host = (root as ShadowRoot).host;
     if (!host || host.ownerDocument !== doc) return false;
@@ -127,10 +145,38 @@ export function hitsInputTarget(element: Element, x: number, y: number, exact: b
     exact = true;
   }
 }
+/** Check the original viewport point again after mousemove handlers have run. Never scroll here. */
+export function pointerStillHits(this: Node, x: number, y: number, hit = hitsInputTarget) {
+  const element = this.nodeType === 1 ? (this as Element) : this.parentElement;
+  if (!element?.isConnected) return false;
+  let win = element.ownerDocument.defaultView;
+  const frames: Element[] = [];
+  while (win && win !== win.top) {
+    const frame: Element | null = win.frameElement;
+    if (!frame) return false;
+    frames.push(frame);
+    win = frame.ownerDocument.defaultView;
+  }
+  for (const frame of frames.reverse()) {
+    if (!hit(frame, x, y, true)) return false;
+    const rect = frame.getBoundingClientRect();
+    x -= rect.left + frame.clientLeft;
+    y -= rect.top + frame.clientTop;
+  }
+  return hit(element, x, y, this.nodeType === 3);
+}
+
+export const DOCUMENT_INPUT_ACTIONS = ["press", "scroll"] as const;
+
 /** Pure validation runs before focus/scroll or native input, so a known refusal keeps the task tab. */
-export function validateInput(this: Node, action: string, hitTest = hitsInputTarget): string | null {
+export function validateInput(
+  this: Node,
+  action: string,
+  hitTest = hitsInputTarget,
+  documentActions: readonly string[] = DOCUMENT_INPUT_ACTIONS,
+): string | null {
   if (this.nodeType === 9)
-    return action === "press" || action === "scroll" ? null : "页面根节点只支持按键或滚动，请选择具体元素";
+    return documentActions.includes(action) ? null : "页面根节点只支持按键或滚动，请选择具体元素";
   if (this.nodeType === 3 && (action === "fill" || action === "select"))
     return "文本引用只用于定位文字，请选择可编辑输入框或下拉控件";
   const node = this.nodeType === 3 ? this.parentElement : this;
@@ -166,10 +212,34 @@ export function validateInput(this: Node, action: string, hitTest = hitsInputTar
       // A point can be inside the page viewport but outside a nested scrollport.
       // Let native preparation reveal that original target, then perform its final hit test.
       const canReveal = ["click", "fill", "hover", "press"].includes(action);
-      for (let parent = canReveal ? element.parentElement : null; parent; parent = parent.parentElement) {
+      const distance = 64;
+      const page = action === "fill" ? doc.scrollingElement : null;
+      let scrollsPage =
+        !!page &&
+        page.scrollTop >= distance &&
+        y + distance < win.innerHeight &&
+        win === win.top &&
+        /^(INPUT|TEXTAREA)$/.test(element.tagName) &&
+        element.getRootNode?.() === doc &&
+        !element.matches(":disabled") &&
+        page.contains(element);
+      for (
+        let parent = scrollsPage ? element : canReveal ? element.parentElement : null;
+        parent;
+        parent = parent.parentElement
+      ) {
         const style = win.getComputedStyle(parent);
+        const scrollsY = /^(auto|scroll|overlay)$/.test(style.overflowY);
+        // This same reference must scroll the page and move the field.
+        if (
+          scrollsPage &&
+          parent !== page &&
+          (/^(fixed|sticky)$/.test(style.position) || (scrollsY && parent.scrollHeight > parent.clientHeight))
+        )
+          scrollsPage = false;
+        if (parent === element) continue;
         const clipsX = /^(auto|scroll|hidden|overlay)$/.test(style.overflowX);
-        const clipsY = /^(auto|scroll|hidden|overlay)$/.test(style.overflowY);
+        const clipsY = scrollsY || style.overflowY === "hidden";
         if (!clipsX && !clipsY) continue;
         if (style.transform && style.transform !== "none") return null;
         const p = parent.getBoundingClientRect();
@@ -181,7 +251,52 @@ export function validateInput(this: Node, action: string, hitTest = hitsInputTar
         )
           return null;
       }
-      return "目标被覆盖，未执行输入；请先处理覆盖层并重新观察";
+      const obscured = "目标被覆盖，未执行输入；请先处理覆盖层并重新观察";
+      if (!scrollsPage) return obscured;
+      const hits = doc.elementsFromPoint(x, y);
+      const index = hits.indexOf(element);
+      if (index <= 0) return obscured;
+      const covering = hits.slice(0, index);
+      const header = covering.find(
+        (hit) => hit.matches('header,[role="banner"]') && win.getComputedStyle(hit).position === "fixed",
+      );
+      const overlay =
+        'dialog,[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"],[popover]';
+      if (!header || !covering.every((hit) => header.contains(hit) && !hit.closest(overlay))) return obscured;
+      const bounds = header.getBoundingClientRect();
+      if (
+        bounds.left > 0 ||
+        bounds.right < doc.documentElement.clientWidth ||
+        bounds.top > 0 ||
+        bounds.height > 96 ||
+        bounds.bottom <= y ||
+        bounds.bottom >= y + distance
+      )
+        return obscured;
+      // A fixed header can still move with the document if an ancestor sets its containing block.
+      for (let parent = header.parentElement; parent; parent = parent.parentElement) {
+        const style = win.getComputedStyle(parent);
+        const effects = [
+          style.transform,
+          style.translate,
+          style.rotate,
+          style.scale,
+          style.perspective,
+          style.offsetPath,
+          style.filter,
+          style.backdropFilter,
+        ];
+        if (
+          effects.some((value) => value && value !== "none") ||
+          style.transformStyle === "preserve-3d" ||
+          /\b(layout|paint|strict|content)\b/.test(style.contain) ||
+          (style.contentVisibility && style.contentVisibility !== "visible") ||
+          (style.willChange && style.willChange !== "auto") ||
+          (style.containerType && style.containerType !== "normal")
+        )
+          return obscured;
+      }
+      return `固定页眉挡住输入框，未填充。有原引用时用 browser_act scroll（delta_y: -${distance}），用回执的新引用重试 fill。找不到目标时调用 browser_observe。`;
     }
   }
   return null;
@@ -252,9 +367,24 @@ export function validateSelect(this: Node, values: string[]): string | null {
   if (!element.isConnected) return "下拉控件已离开页面，请重新观察";
   if (element.matches(":disabled") || element.closest("[inert]")) return "下拉控件已禁用";
   if (!element.multiple && values.length !== 1) return "单选控件必须提供一个选项值";
-  for (const value of values)
-    if (![...element.options].some((option) => option.value === value && !option.matches(":disabled")))
-      return "选项不存在或已禁用，请重新观察并选择有效选项值";
+  const options = Array.from(element.options);
+  for (const value of values) {
+    if (options.some((option) => option.value === value && !option.matches(":disabled"))) continue;
+    // A label can help the caller correct its input, but never authorizes a different value.
+    const label = value.trim().toLowerCase();
+    const matches = options.filter((option) => label && option.label?.trim().toLowerCase() === label);
+    const candidate = matches[0];
+    if (
+      matches.length === 1 &&
+      candidate &&
+      !candidate.matches(":disabled") &&
+      !candidate.hidden &&
+      candidate.value.length <= 80 &&
+      !options.some((option) => option.value === value)
+    )
+      return `select 需要选项值。匹配的标签 ${JSON.stringify(candidate.label.slice(0, 80))} 对应 value=${JSON.stringify(candidate.value)}，请核对后重试`;
+    return "选项不存在或已禁用，请重新观察并选择有效选项值";
+  }
   return null;
 }
 export function selectValues(this: HTMLSelectElement, values: string[]) {
@@ -266,8 +396,299 @@ export function selectValues(this: HTMLSelectElement, values: string[]) {
   this.dispatchEvent(new win.Event("change", { bubbles: true }));
   return [...this.selectedOptions].map((option) => option.value);
 }
-export function captureContent(selector: string | undefined, format: string) {
-  const root = selector ? document.querySelector(selector) : document.body;
+/** A short selector for this DOM snapshot, verified against the entire document. */
+export function observedSelector(element: Element): string | undefined {
+  const selectors = {
+    identify(selector: string) {
+      if (selector.length > 64) return false;
+      const matches = element.ownerDocument.querySelectorAll(selector);
+      return matches.length === 1 && matches[0] === element;
+    },
+  };
+  let path = "";
+  let node: Element | null = element;
+  for (let level = 0; node && level < 6; level++, node = node.parentElement) {
+    const tail = path ? " > " + path : "";
+    const { localName } = node;
+    const tag = CSS.escape(localName);
+    const byTag = tag + tail;
+    if (byTag.length > 64) return;
+    if (node.id && node.id.length <= 48) {
+      const byId = "#" + CSS.escape(node.id) + tail;
+      if (selectors.identify(byId)) return byId;
+    }
+    if (selectors.identify(byTag)) return byTag;
+
+    const siblings = Array.from(node.parentElement?.children ?? []).filter(
+      (sibling) => sibling.localName === localName,
+    );
+    path = siblings.length > 1 ? tag + ":nth-of-type(" + (siblings.indexOf(node) + 1) + ")" + tail : byTag;
+    if (path !== byTag && selectors.identify(path)) return path;
+  }
+}
+
+/**
+ * Visible text for this scope, plus one optional note of at most 400 characters.
+ * The note lists declared aria-current, aria-sort, and aria-busy values, a short
+ * visible label for a non-form link, header cell, or button, and a table selector,
+ * header text, and row count. It skips form values. If the note throws, the text
+ * read, truncation flag, and base URI are still returned.
+ * Call it on the scoped element, or with no receiver to read document.body.
+ */
+export function capturePageEvidence(
+  this: HTMLElement | undefined,
+  limit: number,
+  locate: typeof observedSelector,
+  suggestMainScope = false,
+) {
+  const host = this;
+  const scoped = !!host && typeof host.isConnected === "boolean";
+  if (scoped && host && !host.isConnected) return null;
+  let text = scoped && host ? host.innerText || "" : document.body?.innerText || "";
+  const root = scoped && host ? host : document.body;
+  let maskedFields = false;
+  let textOmitted = false;
+  // A CSS-masked input can still have a real value in the AX tree. The DOM read
+  // only reports the presence of masking and never returns a protected value.
+  if (root && typeof root.querySelectorAll === "function" && document.defaultView) {
+    const selector = 'input:not([type="password"],[type="hidden"]),textarea,[contenteditable]';
+    const inputs = Array.from(root.querySelectorAll<HTMLElement>(selector));
+    if (root.matches(selector)) inputs.unshift(root);
+    for (const input of inputs) {
+      const mask = document.defaultView.getComputedStyle(input).getPropertyValue("-webkit-text-security");
+      if (!mask || mask === "none") continue;
+      maskedFields = true;
+      if (input.tagName !== "INPUT") textOmitted = true;
+    }
+    if (textOmitted) text = "";
+  }
+  let documentHttpError: { url: string; status: number } | undefined;
+  if (!scoped && suggestMainScope) {
+    try {
+      const navigation = performance.getEntriesByType("navigation")[0] as
+        PerformanceNavigationTiming | undefined;
+      const status = navigation?.responseStatus;
+      const url = document.URL;
+      if (
+        navigation &&
+        typeof status === "number" &&
+        Number.isInteger(status) &&
+        status >= 400 &&
+        status <= 599 &&
+        navigation.name.split("#", 1)[0] === url.split("#", 1)[0]
+      )
+        documentHttpError = { url, status };
+    } catch {
+      // The preview is still usable when navigation timing is unavailable.
+    }
+  }
+  let mainSelector: string | undefined;
+  if (suggestMainScope && !scoped && root && !documentHttpError) {
+    try {
+      const visibility = { visibilityProperty: true, opacityProperty: true };
+      const landmarks = Array.from(root.querySelectorAll<HTMLElement>('main,[role="main"]')).filter((node) =>
+        node.checkVisibility(visibility),
+      );
+      const main = landmarks.length === 1 ? landmarks[0] : undefined;
+      if (main) {
+        const overlays = root.querySelectorAll(
+          'dialog:modal,[aria-modal="true"],[role="alert"],[aria-live="assertive"]',
+        );
+        const interrupted = Array.from(overlays).some(
+          (node) =>
+            node.checkVisibility(visibility) &&
+            (!main.contains(node) || node.matches('dialog:modal,[aria-modal="true"]')),
+        );
+        if (!interrupted && !main.closest('[aria-hidden="true"],[inert]')) mainSelector = locate(main);
+      }
+    } catch {
+      // The optional scoping hint must not interfere with the existing observation.
+    }
+  }
+  const evidence = {
+    text: text.slice(0, limit),
+    truncated: textOmitted || text.length > limit,
+    base_uri: document.baseURI,
+    ...(maskedFields ? { masked_fields: true } : {}),
+    ...(documentHttpError ? { document_http_error: documentHttpError } : {}),
+    ...(mainSelector !== undefined ? { main_selector: mainSelector } : {}),
+  };
+  if (textOmitted) return evidence;
+  try {
+    if (!root || typeof root.querySelectorAll !== "function") return evidence;
+    const parts: string[] = [];
+    const attributes = ["aria-current", "aria-sort", "aria-busy"];
+    const labels = {
+      read(element: HTMLElement) {
+        if (typeof element.querySelector === "function" && element.querySelector("input,textarea,select"))
+          return "";
+        return (element.innerText || "").replace(/\s+/g, " ").trim().slice(0, 24).replace(/[|;]/g, "/");
+      },
+    };
+    let more = false;
+    // querySelectorAll does not include the element it is called on.
+    const nodes: Element[] = typeof root.getAttribute === "function" ? [root] : [];
+    const marked = root.querySelectorAll("[aria-current],[aria-sort],[aria-busy]");
+    if (marked.length > 6 - nodes.length) more = true;
+    for (let index = 0; index < marked.length && nodes.length < 6; index++) nodes.push(marked[index]!);
+    for (let index = 0; index < nodes.length; index++) {
+      const el = nodes[index]!;
+      if (typeof el.getAttribute !== "function") continue;
+      const bits: string[] = [];
+      for (const name of attributes) {
+        const value = el.getAttribute(name);
+        if (value !== null) bits.push(name + "=" + value.replace(/\s+/g, " ").trim().slice(0, 24));
+      }
+      if (!bits.length) continue;
+      const tag = el.localName || "el";
+      const label = ["a", "th", "button"].includes(tag) ? labels.read(el as HTMLElement) : "";
+      const id = tag !== "table" && el.id && /^[A-Za-z_][\w-]{0,31}$/.test(el.id) ? "#" + el.id : "";
+      parts.push((tag + id + " " + bits.join(" ") + (label ? " " + label : "")).slice(0, 120));
+    }
+    const tables: Element[] = root.localName === "table" ? [root] : [];
+    const nested = root.querySelectorAll("table");
+    if (nested.length + tables.length > 3) more = true;
+    for (let index = 0; index < nested.length && tables.length < 3; index++) tables.push(nested[index]!);
+    for (const html of tables as HTMLTableElement[]) {
+      if (parts.length === 8) {
+        more = true;
+        break;
+      }
+      let head = html.tHead?.rows[0];
+      const first = html.rows?.[0];
+      if (!head && first?.cells) {
+        for (let column = 0; column < first.cells.length; column++) {
+          if (first.cells[column]?.tagName !== "TH") continue;
+          head = first;
+          break;
+        }
+      }
+      const headers: string[] = [];
+      const cells = head?.cells;
+      for (let column = 0; cells && column < cells.length && headers.length < 4; column++) {
+        const cell = cells[column];
+        if (!cell || (cell.tagName !== "TH" && !html.tHead)) continue;
+        const header = labels.read(cell);
+        if (header) headers.push(header);
+      }
+      const selector = locate(html);
+      const address = selector ? " selector=" + JSON.stringify(selector) : "";
+      const cols = headers.length ? " cols=" + headers.join("|") : "";
+      const shape = "table rows=" + (html.rows ? html.rows.length : 0);
+      const target = address.length + shape.length <= 160 ? shape + address : shape;
+      parts.push(target + cols.slice(0, 160 - target.length));
+    }
+    let hint = parts.join("; ");
+    if (more || hint.length > 400) {
+      const mark = " …truncated";
+      while (hint.length > 400 - mark.length) {
+        parts.pop();
+        hint = parts.join("; ");
+      }
+      hint = hint ? hint + mark : "truncated";
+    }
+    return hint ? { ...evidence, hint } : evidence;
+  } catch {
+    return evidence;
+  }
+}
+/** Resolve once in the page. CDP keeps the unique node by reference or returns a primitive refusal. */
+export function resolveReadScope(selector: string, locate: typeof observedSelector) {
+  let matches: NodeListOf<Element>;
+  try {
+    matches = document.querySelectorAll(selector);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "SyntaxError") return "invalid_selector";
+    throw error;
+  }
+  if (!matches.length) return 0;
+  if (matches.length === 1) return matches[0]!;
+  const targets: string[] = [];
+  for (let index = 0; index < Math.min(matches.length, 4); index++) {
+    const exact = locate(matches[index]!);
+    if (exact) targets.push(JSON.stringify(exact));
+  }
+  const hint = targets.length ? "。可选范围：" + targets.join("、") : "";
+  return `选择器匹配 ${matches.length} 个元素，请指定唯一容器${hint}`;
+}
+/** Live native form state. Serialized for the page without module dependencies. */
+export function captureFields(root: ReturnType<typeof resolveReadScope>, limit: number) {
+  if (typeof root !== "object") return root;
+  const css =
+    "input:not([type=hidden],[type=file],[type=submit],[type=reset],[type=button],[type=image]),textarea,select";
+  const nodes = root.matches(css) ? [root] : root.querySelectorAll(css);
+  const fields: Record<string, unknown>[] = [];
+  let truncated = false;
+  let size = 0;
+  const clip = (value: string) => {
+    if (value.length > 240) truncated = true;
+    return value.slice(0, 240);
+  };
+  for (const node of nodes) {
+    if (fields.length === limit) {
+      truncated = true;
+      break;
+    }
+    const element = node as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    const { id, name, type } = element;
+    const field: Record<string, unknown> = { id: clip(id), name: clip(name), type };
+    if (
+      type === "password" ||
+      (getComputedStyle(element).getPropertyValue("-webkit-text-security") || "none") !== "none"
+    ) {
+      field.value_omitted = true;
+    } else if (element instanceof HTMLInputElement && ["checkbox", "radio"].includes(type)) {
+      field.checked = element.indeterminate ? "mixed" : element.checked;
+    } else if (element instanceof HTMLSelectElement) {
+      const options = [];
+      for (const option of element.selectedOptions) {
+        if (options.length === 20) {
+          truncated = true;
+          break;
+        }
+        options.push({ value: clip(option.value), label: clip(option.label) });
+      }
+      field.selected_options = options;
+    } else {
+      field.value = clip(element.value);
+    }
+    size += JSON.stringify(field).length + 1;
+    if (size > 23000) {
+      truncated = true;
+      break;
+    }
+    fields.push(field);
+  }
+  return { mode: "fields", fields, truncated };
+}
+
+/** Explicit table selectors must match one element. Text mode still uses the first match. */
+export function captureContent(
+  selector: string | undefined,
+  format: string,
+  locate: typeof observedSelector,
+) {
+  let root: Element | null;
+  if (selector && format === "table") {
+    const matches = document.querySelectorAll(selector);
+    if (matches.length !== 1) {
+      if (!matches.length) throw new Error("Read target missing");
+      // Offer only verified selectors and row counts for ambiguous reads.
+      const targets: string[] = [];
+      for (let index = 0; index < Math.min(matches.length, 4); index++) {
+        const el = matches[index]!;
+        const exact = locate(el);
+        if (!exact) continue;
+        const table = el.localName === "table" ? el : el.querySelector?.("table");
+        const rowCount = table ? (table as HTMLTableElement).rows?.length : undefined;
+        const shape = typeof rowCount === "number" ? " rows=" + rowCount : "";
+        const candidate = JSON.stringify(exact) + shape;
+        if (candidate.length <= 80) targets.push(candidate);
+      }
+      return { ambiguous: matches.length, targets };
+    }
+    root = matches[0] || null;
+  } else root = selector ? document.querySelector(selector) : document.body;
   if (!root) throw new Error("Read target missing");
   if (format === "table") {
     const tables = root instanceof HTMLTableElement ? [root] : [...root.querySelectorAll("table")];

@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "../src/server.js";
-import { deviceHelloSchema, operationFrameSchema, PROTOCOL_VERSION } from "@abridge/protocol";
+import {
+  type BrowserObservation as Observation,
+  deviceHelloSchema,
+  operationFrameSchema,
+  PROTOCOL_VERSION,
+} from "@abridge/protocol";
 import type { JsonObject } from "../src/types.js";
 import { browserWorkerFixture, SCREENSHOT } from "./fixtures/browser-worker.js";
 
 type Content = { type: string; text?: string; data?: string; mimeType?: string };
-type Observation = {
-  observation_id: string;
-  elements: { element_ref: string; role: string; name: string; value?: string }[];
-  text: string;
-};
 type OperationResult = {
   status: string;
   operation_id: string;
@@ -111,7 +111,11 @@ test(
     assert.equal(opened.value.status, "executed");
     const first = opened.value.result.observation;
     assert.ok(first?.observation_id, "Default open must return an actual bridge observation");
-    assert.equal(first.elements.find((item) => item.role === "textbox")?.name, "Message");
+    assert.equal(first.view, "preview");
+    const field = first.elements.find((item) => item.role === "textbox");
+    assert.ok(field?.region);
+    assert.equal(first.regions?.find((region) => region.id === field.region)?.name, "Compose");
+    assert.equal(field.name, "Message");
     assert.equal(worker.tabs.size, 2);
     const aTab = Number(opened.value.result.tab_id);
     assert.notEqual(aTab, 1);
@@ -147,6 +151,7 @@ test(
     assert.equal(worker.tabs.get(aTab)?.text, input);
     const filledObservation = filled.value.result.observation;
     assert.ok(filledObservation?.observation_id);
+    assert.notEqual(filledObservation.observation_id, first.observation_id);
     assert.equal(filledObservation.elements.find((item) => item.role === "textbox")?.value, input);
     const fillCommand = worker.commands.find((command) => command.method === "Input.insertText");
     assert.ok(fillCommand);
@@ -195,8 +200,11 @@ test(
       1,
     );
     assert.equal(
-      worker.commands.filter((command) => command.method === "Runtime.callFunctionOn").at(-1)!.params
-        .objectId,
+      worker.commands.findLast(
+        (command) =>
+          command.method === "Runtime.callFunctionOn" &&
+          String(command.params.functionDeclaration).includes("function prepareInput"),
+      )!.params.objectId,
       `${aTab}:8`,
     );
     for (const frame of worker.incoming.filter((frame) => frame.type === "dispatch")) {
@@ -211,14 +219,51 @@ test(
       ).length,
       1,
     );
-    const oversized = await tool<OperationResult>(
-      "browser_exec",
-      { session_id: a.id, code: `return await page.evaluate('"x".repeat(30000)');` },
-      true,
+    const beforeAction = await tool<OperationResult & { result: Observation }>("browser_observe", {
+      session_id: a.id,
+    });
+    const actionObservation = beforeAction.value.result;
+    assert.equal(actionObservation.view, "snapshot");
+    const actionParameters = {
+      observation_id: actionObservation.observation_id,
+      action: {
+        type: "press",
+        key: "Escape",
+        element_ref: actionObservation.elements.find((item) => item.role === "textbox")!.element_ref,
+      },
+    };
+    const action = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      code: `await page.act(${JSON.stringify(actionParameters)});`,
+    });
+    assert.equal(action.value.status, "executed");
+    assert.equal(action.value.result.invalidated_observation_id, actionObservation.observation_id);
+
+    const fullPreview = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      code: "return await page.evaluate('\"x\".repeat(30000)');",
+    });
+    assert.equal(fullPreview.value.status, "executed");
+    assert.equal(fullPreview.value.result.value, null);
+    assert.equal(fullPreview.value.result.value_truncated, true);
+    assert.equal((fullPreview.value.result.value_preview as string).length, 24000);
+    const child = worker.incoming.findLast(
+      (frame) => frame.type === "dispatch" && frame.tool === "browser_evaluate",
     );
-    assert.equal(oversized.value.status, "failed");
-    assert.equal(oversized.value.error?.code, "result_too_large");
-    assert.equal((oversized.value.result.failed_step as JsonObject).status, "failed");
+    assert.ok(child);
+    const receipt = await tool<{ status: string; result_available?: boolean; result?: JsonObject }>(
+      "operation_status",
+      { operation_id: child.operation_id },
+    );
+    assert.equal(receipt.value.status, "executed");
+    assert.equal(receipt.value.result_available, false);
+    assert.equal(receipt.value.result, undefined);
+    const summary = await tool<OperationResult>("browser_exec", {
+      session_id: a.id,
+      code: "const data = await page.evaluate('\"x\".repeat(30000)'); return data.length;",
+    });
+    assert.equal(summary.value.status, "executed");
+    assert.equal(summary.value.result.value, 30000);
     assert.ok(worker.tabs.has(aTab));
 
     const blocked = await tool<OperationResult>("browser_exec", {

@@ -5,6 +5,7 @@ export const CONNECTION_PAGE = "connection.html";
 /** Values cross the extension's storage, UI message, and CDP boundaries. */
 export interface BridgeError extends Error {
   code?: string;
+  input_dispatched?: OperationError["input_dispatched"];
   status?: BrowserStepFailure["status"];
   cleanup_error?: OperationError["cleanup_error"];
   recovery?: OperationError["recovery"];
