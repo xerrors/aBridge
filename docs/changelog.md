@@ -1,5 +1,25 @@
 # 变更记录
 
+## 0.5.6 — 正式发布（2026-12-13）
+
+### 浏览器
+
+- `browser_exec` 支持在同一会话内复用脚本状态和页面句柄。`reset: true` 清空脚本环境和订阅，保留任务页。
+- `browser_act` 的预览突出发生变化的控件和提示。需要完整检查某个区域时，用 `browser_observe` 指定容器，或用 `browser_read` 读取正文和表单字段。[浏览器操作说明](browser-profile-design.md)
+- 操作结果不确定时保留任务页，方便先检查再决定是否重试。脚本运行期间也能用 `browser_state` 查看页面状态。
+- Linux 无头浏览器的 `status` 增加 `active`，表示设备是否有有效的控制会话。
+
+### 会话与桌面
+
+- `session_update` 可给当前会话追加能力，保留会话 ID。要减少能力，请关闭并重新开启会话。
+- `computer_open` 支持用 `pid` 和 `window_id` 激活指定窗口。Windows 的 `computer_act` 输入回执通过 `text_delivery` 区分控件赋值和 Unicode 输入。
+
+### 破坏性变更与升级
+
+- `page.goto` 改为返回导航回执。依赖页面内容的脚本请在导航后调用 `page.observe()` 或 `page.read()`。
+- MCP 设备列表移除 `sessions` 和 `active_operations`，`desktop_busy` 移除会话列表。请用 `input_occupied` 判断桌面输入是否被占用，并保存开启会话和发起操作时返回的 ID。
+- 建议一并更新 Server 和浏览器扩展。依赖操作后完整正文的调用方请检查 `view`，在 `changes` 或 `unchanged` 时按需读取页面。
+
 ## 0.5.5 — 正式发布（2026-12-04）
 
 ### 管理台
