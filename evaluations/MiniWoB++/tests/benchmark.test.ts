@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { summarize, upstreamSuccess, type EpisodeResult } from "../bench/miniwob.js";
+import { summarize, upstreamSuccess, type EpisodeResult } from "../miniwob.js";
 
 const episode = (changes: Partial<EpisodeResult> = {}): EpisodeResult => ({
   task: "click-test",

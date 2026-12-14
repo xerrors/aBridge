@@ -5,8 +5,8 @@ import { chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createServer } from "../../apps/server/src/server.js";
-import { runCodexAgent } from "../bench/codex-agent.js";
-import { createAgentGateway } from "../bench/gateway.js";
+import { runCodexAgent } from "../shared/codex-agent.js";
+import { createAgentGateway } from "../shared/gateway.js";
 import regression from "./suite.json" with { type: "json" };
 import challenge from "./challenge.json" with { type: "json" };
 

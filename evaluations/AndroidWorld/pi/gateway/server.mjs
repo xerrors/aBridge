@@ -49,7 +49,9 @@ const profile = {
   fingerprint: property("ro.build.fingerprint"),
 };
 const { createServer } = await import(pathToFileURL(resolve(root, "apps/server/src/server.ts")).href);
-const { createAgentGateway } = await import(pathToFileURL(resolve(root, "tools/bench/gateway.ts")).href);
+const { createAgentGateway } = await import(
+  pathToFileURL(resolve(root, "evaluations/shared/gateway.ts")).href
+);
 process.umask(0o077);
 const dir = resolve(values.dir);
 await mkdir(dir, { mode: 0o700 });

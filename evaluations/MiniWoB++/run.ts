@@ -1,11 +1,12 @@
 /** Opt-in MiniWoB execution benchmark: HTTP MCP -> Server -> real unpacked extension -> Chrome. */
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { arch, cpus, platform, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { benchmarkFingerprints } from "./fingerprints.js";
 import { createServer } from "../../apps/server/src/server.js";
 import { launchBenchmarkChrome } from "./chrome.js";
 import {
@@ -315,11 +316,7 @@ try {
         );
       }
     }
-  const fingerprints: Record<string, string> = {};
-  for (const file of (await readdir(join(root, "tools/bench"))).sort())
-    fingerprints[file] = createHash("sha256")
-      .update(await readFile(join(root, "tools/bench", file)))
-      .digest("hex");
+  const fingerprints = await benchmarkFingerprints();
   const report = {
     schemaVersion: 1,
     recordedAt: new Date().toISOString(),

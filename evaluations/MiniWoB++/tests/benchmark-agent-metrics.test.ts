@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { summarizeAgent, type AgentEpisode } from "../bench/agent-metrics.js";
+import { summarizeAgent, type AgentEpisode } from "../agent-metrics.js";
 const episode = (patch: Partial<AgentEpisode> = {}): AgentEpisode => ({
   task: "task",
   seed: 0,

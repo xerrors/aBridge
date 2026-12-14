@@ -21,6 +21,7 @@
     "apps/*/src/**/*.tsx",
     "apps/*/tests/**/*.ts",
     "packages/*/src/**/*.ts",
-    "tools/**/*.ts"
+    "tools/**/*.ts",
+    "evaluations/**/*.ts"
   ]
 }

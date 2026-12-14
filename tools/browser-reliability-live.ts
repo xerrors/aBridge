@@ -1,8 +1,8 @@
 /** Opt-in native-browser regressions. Uses only an isolated fixture/profile, never personal pages. */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import manifest from "./bench/miniwob-agent-source.json" with { type: "json" };
-import { createBenchmarkEnvironment } from "./bench/environment.js";
+import manifest from "../evaluations/MiniWoB++/miniwob-agent-source.json" with { type: "json" };
+import { createBenchmarkEnvironment } from "../evaluations/MiniWoB++/environment.js";
 
 const baseline = process.argv.includes("--baseline");
 const focusBaseline = process.argv.includes("--focus-baseline");

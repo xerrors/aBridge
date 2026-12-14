@@ -1,16 +1,17 @@
 /** Real Codex agent on frozen public tasks. No task-solving scripts or evaluator tools reach the actor. */
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { cpus, arch, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { benchmarkFingerprints } from "./fingerprints.js";
 import { setTimeout as delay } from "node:timers/promises";
 import suite from "./agent-suite.json" with { type: "json" };
 import manifest from "./miniwob-agent-source.json" with { type: "json" };
 import { createBenchmarkEnvironment } from "./environment.js";
-import { createAgentGateway } from "./gateway.js";
-import { runCodexAgent } from "./codex-agent.js";
+import { createAgentGateway } from "../shared/gateway.js";
+import { runCodexAgent } from "../shared/codex-agent.js";
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -80,11 +81,7 @@ try {
   });
   const env = environment;
   console.log(`Agent benchmark evidence: ${env.runDirectory}`);
-  const benchmarkFiles: Record<string, string> = {};
-  for (const name of (await readdir(join(root, "tools/bench"))).sort())
-    benchmarkFiles[name] = createHash("sha256")
-      .update(await readFile(join(root, "tools/bench", name)))
-      .digest("hex");
+  const benchmarkFiles = await benchmarkFingerprints();
   const taskNames = values.preflight ? ["click-test"] : suite.tasks;
   const seeds = values.preflight ? [0] : values.holdout ? [2] : suite.seeds;
   const plan = seeds.flatMap((seed) => taskNames.map((task) => ({ task, seed })));
@@ -307,13 +304,11 @@ try {
   );
   interrupted.signal.throwIfAborted();
   if (episodes.length !== plan.length) throw Error("Incomplete suite");
-  for (const [name, hash] of Object.entries(benchmarkFiles))
-    if (
-      createHash("sha256")
-        .update(await readFile(join(root, "tools/bench", name)))
-        .digest("hex") !== hash
-    )
+  const finalFingerprints = await benchmarkFingerprints();
+  for (const name of new Set([...Object.keys(benchmarkFiles), ...Object.keys(finalFingerprints)])) {
+    if (finalFingerprints[name] !== benchmarkFiles[name])
       throw Error(`Benchmark source changed during run: ${name}`);
+  }
   if (
     modelCatalogPath &&
     createHash("sha256")

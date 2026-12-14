@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseCodexAgentLog, runCodexAgent } from "../bench/codex-agent.js";
+import { parseCodexAgentLog, runCodexAgent } from "../codex-agent.js";
 
 const jsonl = (...events: unknown[]) => events.map((event) => JSON.stringify(event)).join("\n");
 

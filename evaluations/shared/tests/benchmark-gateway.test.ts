@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import { createAgentGateway } from "../bench/gateway.js";
+import { createAgentGateway } from "../gateway.js";
 
 async function fixture(maxToolCalls = 40) {
   const forwarded: {
