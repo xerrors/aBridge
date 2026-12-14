@@ -179,7 +179,10 @@ function harness(t, local = {}, session = {}, settings = {}) {
     chrome,
     WebSocket: Socket,
     navigator: settings.navigator ?? {},
-    fetch: (...args) => environment.fetch(...args),
+    fetch: (...args) =>
+      args[0] === chrome.runtime.getURL("installation.json")
+        ? Promise.resolve(Response.json({ foreground_tabs: false }))
+        : environment.fetch(...args),
     crypto: environment.crypto,
     timers: settings.defaultTimers ? undefined : environment.timers,
     now: () => environment.now(),

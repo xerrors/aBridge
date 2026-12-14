@@ -832,9 +832,16 @@ export class BrowserDeviceClient {
     const session = storedSessionSchema.parse(
       await this.chrome.storage.session.get(["owned_task_tabs", "closed_sessions"]),
     );
+    const foregroundTabs = await this.fetch(this.chrome.runtime.getURL("installation.json"))
+      .then(
+        async (response) =>
+          response.ok &&
+          z.object({ foreground_tabs: z.boolean() }).parse(await response.json()).foreground_tabs,
+      )
+      .catch(() => false);
     this.assertRunning();
     this.closed = new Set(session.closed_sessions || []);
-    this.bridge = new BrowserBridge(this.chrome, { ownedTabs: session.owned_task_tabs });
+    this.bridge = new BrowserBridge(this.chrome, { ownedTabs: session.owned_task_tabs, foregroundTabs });
     await this.bridge.stop();
     this.assertRunning();
     await this.syncRecoveryAlarm();

@@ -19,7 +19,7 @@
   },
   "minimum_chrome_version": "116",
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; connect-src https: wss: http: ws:"
+    "extension_pages": "script-src 'self'; object-src 'self'; connect-src 'self' https: wss: http: ws:"
   },
   "optional_host_permissions": ["https://*/*", "http://*/*"],
   "icons": {

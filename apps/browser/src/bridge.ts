@@ -6,6 +6,7 @@ import {
   uncertainOutcome,
   webURL,
   type TaskTab,
+  type TaskTabOptions,
   type ObservedTarget,
   type CdpResults,
 } from "./task-tabs.js";
@@ -313,14 +314,10 @@ export class BrowserBridge {
   readonly now: () => number;
   constructor(
     readonly chrome: typeof globalThis.chrome,
-    {
-      now = () => Date.now(),
-      navigationTimeout = 15000,
-      ownedTabs = [],
-    }: { now?: () => number; navigationTimeout?: number; ownedTabs?: readonly number[] } = {},
+    { now = () => Date.now(), ...options }: TaskTabOptions & { now?: () => number } = {},
   ) {
     this.now = now;
-    this.tabs = new TaskTabs(chrome, { navigationTimeout, ownedTabs });
+    this.tabs = new TaskTabs(chrome, options);
   }
   get sessionIds(): IterableIterator<string> {
     return new Set([...this.tabs.tasks.values()].map((page) => page.sessionId)).values();

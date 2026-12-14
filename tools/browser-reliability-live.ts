@@ -1,7 +1,6 @@
 /** Opt-in native-browser regressions. Uses only an isolated fixture/profile, never personal pages. */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import manifest from "./bench/miniwob-agent-source.json" with { type: "json" };
 import { createBenchmarkEnvironment } from "./bench/environment.js";
 
 const baseline = process.argv.includes("--baseline");
@@ -38,7 +37,9 @@ const fixture = createServer((_request, response) => {
 await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
 const address = fixture.address();
 if (!address || typeof address === "string") throw Error("Fixture did not start");
-const env = await createBenchmarkEnvironment({ manifest }).catch(async (error) => {
+const fixtureUrl = `http://127.0.0.1:${address.port}/`;
+const foregroundTabs = process.argv.includes("--foreground-tabs");
+const env = await createBenchmarkEnvironment({ fixtureUrl, foregroundTabs }).catch(async (error) => {
   await new Promise<void>((resolve) => fixture.close(() => resolve()));
   throw error;
 });
@@ -49,7 +50,7 @@ async function session() {
   const id = String(opened.id);
   await env.call("browser_open", {
     session_id: id,
-    url: `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/`,
+    url: fixtureUrl,
   });
   return id;
 }
@@ -77,8 +78,22 @@ async function callAct(args: Record<string, unknown>): Promise<Record<string, un
     return { status: detail.code, error: detail };
   }
 }
-try {
+async function run() {
+  const original = await env.activeTabUrl();
   let id = await session();
+  assert.equal(await env.activeTabUrl(), foregroundTabs ? fixtureUrl : original);
+  const child = fixtureUrl + "?child";
+  await env.runCode(id, `await browser.newPage(${JSON.stringify(child)});`);
+  assert.equal(await env.activeTabUrl(), foregroundTabs ? child : original);
+  assert.equal((await env.runCode(id, "return await page.url();")).value, fixtureUrl);
+  const next = fixtureUrl + "?next";
+  await env.call("browser_open", { session_id: id, url: next });
+  assert.equal(await env.activeTabUrl(), foregroundTabs ? next : original);
+  assert.ok((await env.targetUrls()).includes(child));
+  await env.call("session_close", { session_id: id });
+  console.log(`PASS ${foregroundTabs ? "foreground" : "background"} tab creation, navigation and ownership`);
+  if (process.argv.includes("--tabs-only")) return;
+  id = await session();
   let obs = await observe(id, "Open detail");
   const plain = obs.elements.find((e) => e.name === "Open detail");
   if (baseline) assert.equal(plain, undefined);
@@ -385,13 +400,14 @@ try {
     const moved = (
       await env.runCode(
         id,
-        "return await page.evaluate(() => ({top:document.querySelector('#scroll-list').scrollTop,wheels:window.fixtureWheels,hidden:document.visibilityState}));",
+        "return await page.evaluate(() => ({top:document.querySelector('#scroll-list').scrollTop,wheels:window.fixtureWheels}));",
       )
-    ).value as { top: number; wheels: number; hidden: string };
+    ).value as { top: number; wheels: number };
     assert.equal(moved.top, 650);
     assert.equal(moved.wheels, 0);
-    assert.equal(moved.hidden, "hidden");
-    console.log("PASS background scrolling immediate DOM delta, no wheel replay");
+    // Focus emulation can report "visible" on a background page.
+    assert.equal(await env.activeTabUrl(), foregroundTabs ? fixtureUrl : original);
+    console.log("PASS scrolling immediate DOM delta, no wheel replay");
     passed++;
     await env.call("session_close", { session_id: id });
   }
@@ -500,7 +516,7 @@ try {
     assert.deepEqual(multiple, ["a", "b"]);
     await env.runCode(
       id,
-      "await page.evaluate(() => { const select=document.querySelector('#native'); select.setAttribute('aria-label','Native select failure'); select.dispatchEvent=function(){ if(this.value!=='a')throw Error('Selection did not change'); throw 'dispatch failed after selection'; }; });",
+      "await page.evaluate(() => { const select=document.querySelector('#native'); select.setAttribute('aria-label','Native select failure'); window.dispatchCount=0; select.dispatchEvent=function(){ window.dispatchCount++; if(this.value!=='a')throw Error('Selection did not change'); throw 'dispatch failed after selection'; }; });",
     );
     const failureObservation = await observe(id, "Native select failure");
     const failureSelect = failureObservation.elements.find((e) => e.name === "Native select failure");
@@ -518,9 +534,14 @@ try {
       recovery?: { task_tab?: string };
     };
     assert.match(failureError.cause?.message || "", /dispatch failed after selection/);
-    assert.equal(failureError.recovery?.task_tab, "closed");
+    assert.equal(failureError.recovery?.task_tab, "open");
     const repeated = await callAct(failureArgs);
-    assert.equal((repeated.error as { code: string }).code, "task_tab_missing");
+    assert.equal((repeated.error as { code: string }).code, "stale_observation");
+    const readback = await env.runCode(
+      id,
+      "return await page.evaluate(() => [document.querySelector('#native').value, window.dispatchCount]);",
+    );
+    assert.deepEqual(readback.value, ["a", 1]);
     console.log(
       "PASS select known refusals recover; exceptions after mutation remain unknown without replay",
     );
@@ -530,6 +551,9 @@ try {
   console.log(
     `${passed}/${baseline ? 3 : focusBaseline ? 4 : visualBaseline ? 6 : clippingBaseline ? 8 : 9} real Chrome regression checks passed (${baseline ? "baseline reproduction" : "fixed"})`,
   );
+}
+try {
+  await run();
 } finally {
   await env.close();
   await new Promise<void>((resolve, reject) => fixture.close((error) => (error ? reject(error) : resolve())));

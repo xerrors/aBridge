@@ -20,15 +20,18 @@ export interface BenchmarkEnvironment {
   browserVersion: string;
   call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   runCode(session: string, code: string): Promise<Record<string, unknown>>;
+  activeTabUrl(): Promise<string>;
   targetUrls(): Promise<string[]>;
   close(): Promise<void>;
 }
 
-export async function createBenchmarkEnvironment(options: {
-  manifest: SourceManifest;
-  chromeExecutable?: string;
-  signal?: AbortSignal;
-}): Promise<BenchmarkEnvironment> {
+export async function createBenchmarkEnvironment(
+  options: {
+    foregroundTabs?: boolean;
+    chromeExecutable?: string;
+    signal?: AbortSignal;
+  } & ({ manifest: SourceManifest } | { fixtureUrl: string }),
+): Promise<BenchmarkEnvironment> {
   let stopped = false;
   function ensureActive() {
     options.signal?.throwIfAborted();
@@ -79,11 +82,14 @@ export async function createBenchmarkEnvironment(options: {
   options.signal?.addEventListener("abort", abort, { once: true });
   try {
     ensureActive();
-    fixturePromise = serveMiniwob(
-      join(root, ".local/bench/cache", options.manifest.commit),
-      options.manifest,
-    );
-    const fixture = await fixturePromise;
+    let fixtureUrl: string;
+    if ("manifest" in options) {
+      fixturePromise = serveMiniwob(
+        join(root, ".local/bench/cache", options.manifest.commit),
+        options.manifest,
+      );
+      fixtureUrl = (await fixturePromise).url;
+    } else fixtureUrl = options.fixtureUrl;
     ensureActive();
     serverPromise = createServer({ dbPath: join(runDirectory, "server.db"), port: 0 });
     const server = await serverPromise;
@@ -99,6 +105,8 @@ export async function createBenchmarkEnvironment(options: {
     });
     const extensionPath = join(runDirectory, "extension");
     await cp(join(root, "dist/browser"), extensionPath, { recursive: true });
+    if (options.foregroundTabs)
+      await writeFile(join(extensionPath, "installation.json"), JSON.stringify({ foreground_tabs: true }));
     const manifest = JSON.parse(await readFile(join(extensionPath, "manifest.json"), "utf8")) as Record<
       string,
       unknown
@@ -252,11 +260,22 @@ export async function createBenchmarkEnvironment(options: {
       url,
       token: key,
       deviceId: device.device.id,
-      fixtureUrl: fixture.url,
+      fixtureUrl,
       runDirectory,
       browserVersion: browser.browserVersion,
       call,
       runCode,
+      async activeTabUrl() {
+        ensureActive();
+        const extension = await browser.connectTarget(popupTarget.targetId);
+        try {
+          return await extension.evaluate<string>(
+            "chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.url)",
+          );
+        } finally {
+          await extension.close();
+        }
+      },
       async targetUrls() {
         ensureActive();
         return (await browser.targets())
