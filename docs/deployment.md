@@ -253,6 +253,77 @@ python3 -m venv .venv
 
 手动运行 `bind` 时同样会提醒远端 HTTP 的风险。无人值守的 `bind --stdin` 可经私有输入管道读取 Key，并用 `--allow-http` 确认所填远端地址。回环 HTTP 可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态。JSON 的 `active` 为 `true` 时，当前已连接设备至少有一个尚未过期的控制会话。即使尚未派发操作，打开会话也会占用设备。状态读取不续租，连接中断或最后一个会话关闭、到期后，占用失效。手动安装可以将前台 `run` 交给现有进程管理器。重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
 
+### 无终端安装与远程确认
+
+先升级 Server 和管理台，再使用同版本的安装脚本和客户端。发行包中的 `SKILL.md` 给出了 Agent 操作步骤。安装机器需要普通系统账号、systemd 用户管理器和非交互 sudo 权限。
+
+```sh
+bash install-browser-client.sh --install-only
+```
+
+该命令安装依赖、客户端和用户服务，保留已有绑定和 Profile。首次安装不会启动未绑定的服务。安装器会打印连接命令，将示例地址换成目标 Server 的 HTTPS 根地址。以下命令适用于解包后的客户端目录及其虚拟环境。
+
+```sh
+.venv/bin/python -I ./abridge-client-browser connect --server https://bridge.example.com --json
+```
+
+首次执行返回 `pending_approval`、`authorization_url` 和 `expires_at`（Unix 秒）。用户在手机或电脑打开链接，登录后核对服务、账号、请求设备和可访问新浏览器的 Agent 连接，再批准或拒绝。每次申请有效期为 5 分钟。确认后在原机器重复同一命令，任务中断也可这样恢复。查询间隔至少 2 秒。取消申请可在同一命令末尾加 `--cancel`。
+
+客户端只在本机私有目录保存领取证明。确认链接不能领取凭据。批准并领取后，账户会新增一台只有浏览器能力的普通设备。托管登记不会被替换，限定设备的 Agent 连接不会获得额外设备。
+
+| 返回状态                                                 | 如何处理                                                                    |
+| -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `connected`                                              | 使用返回的 `device_id` 核对 MCP 的 `devices_list` 和浏览器权限。            |
+| `bound`、`offline`                                       | 检查 `status` 和用户服务。手动部署可用 `run` 启动。网络恢复后可重复原命令。 |
+| `denied`、`cancelled`、`expired`                         | 本次申请结束。只有用户要求时才重新申请。                                    |
+| `revoked`                                                | 停止重连，请设备所有者核对授权。                                            |
+| `origin_conflict`、`profile_conflict`、`managed_browser` | 核对原服务地址和数据目录。不要覆盖托管或其他设备的绑定。                    |
+| `service_conflict`、`service_failed`                     | 检查用户服务、覆盖配置和状态目录，保留自定义服务。                          |
+| `outcome_unknown`                                        | 领取结果不明。核对本机和管理台已有设备，禁止删除申请记录后自动重试。        |
+| `unsupported_server`                                     | 升级 Server 和管理台，或在终端使用原有 `bind`。                             |
+
+### 有界面运行与宿主接入
+
+桌面环境由宿主提供。要让用户和 Agent 共用一个窗口，可在该桌面的会话中运行以下命令。首次运行可以不绑定，用户可从扩展的「管理连接」完成授权。
+
+```sh
+.venv/bin/python -I ./abridge-client-browser run --headed --foreground-tabs
+```
+
+`run` 占用当前终端。托管平台可用 `start` 加同样的参数，通过私有 stdin 传入下节的登记信息。重复执行 `run` 或 `start` 会复用同一实例。启动参数不一致时返回 `restart_required`，由宿主决定何时停止并重启。关闭最后一个窗口或调用 `stop` 会结束实例，保留浏览器资料。服务离线或绑定失败时，已启动的窗口仍可使用。
+
+启动配置保存在状态目录的 `config.toml`，以下各项均可省略。命令行的 `--headed`、`--foreground-tabs`、`--profile-dir` 和 `--executable-path` 优先。两个开关默认关闭，可用 `--no-headed` 和 `--no-foreground-tabs` 覆盖配置。
+
+```toml
+headed = true
+foreground_tabs = true
+profile_dir = "/data/chromium"
+# executable_path = "/usr/bin/chromium"
+```
+
+默认使用配套 Chromium。自选版本须支持加载未打包扩展。`profile_dir` 指 Chromium 用户数据根目录，默认是状态目录下的 `profile`。每个实例独占一套状态目录和用户数据目录。保留原有目录可延续登录状态。密钥和票据不能写入配置文件。
+
+`status` 中的 `running` 表示实例运行，`headed` 表示有界面模式，`bound` 表示存在绑定，`connected` 表示扩展已连接，`active` 表示有控制会话占用。设备在线不代表当前 Agent 已获授权。
+
+宿主已有启动器时，可校验发行包旁的 `.sha256`，将解包目录加入 Python 模块搜索路径。包内 `adapter_api` 文件和模块常量均为 `1`。以下示例使用 Playwright 同步接口，`playwright` 为已启动的 Playwright 实例，`handoff` 为平台交接数据。
+
+```python
+from pathlib import Path
+import abridge_browser as bridge
+
+home = Path("/data/abridge")
+extension = bridge.prepare(home, "https://bridge.example.com", foreground_tabs=True)
+context = playwright.chromium.launch_persistent_context(
+    "/data/chromium", channel="chromium", headless=False, chromium_sandbox=True,
+    args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"],
+)
+state = bridge.activate(context, home, handoff)
+# 后续查询无需再次交接票据
+state = bridge.status(context, home)
+```
+
+宿主负责 Profile 锁、窗口和进程。启动前准备扩展，激活与查询使用同一个持久上下文。可信来源由宿主配置。远端 HTTP 须在准备时显式传入 `allow_http=True`，交接中也须确认该来源。来源、设备或版本冲突会抛出 `BindingConflict`，预期绑定缺失会抛出 `BindingMissing`。网络、超时和浏览器错误由宿主处理。适配组件不会关闭或重启浏览器。查询不登记设备、不续租。
+
 ### 可选平台托管浏览器
 
 Server 启用平台委托并设置 `ABRIDGE_MANAGED_BROWSER_ENABLED=true` 后，受信平台可为工作负载登记浏览器。平台向 `GET /api/managed-browsers/status` 提交只读 JWT。首次安装、计划换绑或确认丢失本地绑定时，平台用当前登记版本签发 `POST /api/managed-browsers/provision` 的 JWT。Server 按发行方、客户端与主体登记专属浏览器设备，并维护递增的绑定版本。

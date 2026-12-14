@@ -2,11 +2,11 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import Fastify from "fastify";
 import { generateKeyPair, exportJWK, SignJWT } from "jose";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { on, once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
@@ -27,6 +27,7 @@ async function fixture(
     managedBrowserEnabled?: boolean;
     allowInsecureHttp?: boolean;
     publicOrigin?: string;
+    liveBrowser?: boolean;
     httpIssuer?: boolean;
   } = {},
 ) {
@@ -99,13 +100,26 @@ async function fixture(
       .sign(pair.privateKey);
     return { token_type: "Bearer", access_token: "fixture-access", expires_in: 60, id_token: token };
   });
+  if (options.liveBrowser) {
+    provider.get("/profile", async (request, reply) => {
+      const marker = request.headers.cookie?.match(/profile=([a-f0-9-]+)/)?.[1] ?? randomUUID();
+      reply.header("set-cookie", `profile=${marker}; Max-Age=3600; HttpOnly`);
+      return reply.type("text/html").send(`<main>${marker}</main>`);
+    });
+  }
   const backchannelOrigin = await provider.listen({ host: "127.0.0.1", port: 0 });
   issuer = options.backchannel
     ? options.httpIssuer
       ? "http://identity.example"
       : "https://identity.example"
     : backchannelOrigin;
-  const origin = options.publicOrigin ?? "http://127.0.0.1:43219";
+  let origin = options.publicOrigin ?? "http://127.0.0.1:43219";
+  if (options.liveBrowser) {
+    // CLI 校验授权链接与实际服务地址同源。
+    const probe = Fastify();
+    origin = await probe.listen({ host: "127.0.0.1", port: 0 });
+    await probe.close();
+  }
   const config = {
     issuer,
     clientId: "abridge",
@@ -120,7 +134,7 @@ async function fixture(
     dbPath: join(dir, "server.db"),
     publicOrigin: origin,
     identity: config,
-    port: 0,
+    port: options.liveBrowser ? Number(new URL(origin).port) : 0,
   };
   let server = await createServer(serverConfig);
   let serverUrl = await server.start();
@@ -179,7 +193,30 @@ async function fixture(
       body: JSON.stringify({ device_id, bootstrap_token }),
     });
   }
+  async function mcp(name: string, args = {}, key?: string) {
+    return fetch(serverUrl + "/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + (key ?? (await token())),
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+  }
+  async function toolResult<T>(response: Response): Promise<T> {
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as { result: { content: { text: string }[] } };
+    return JSON.parse(body.result.content[0]!.text) as T;
+  }
   return {
+    mcp,
+    toolResult,
     get server() {
       return server;
     },
@@ -574,6 +611,27 @@ test("managed browser enrollment fences tickets, device keys and MCP access by b
 
 const liveBrowserLauncher = process.env.ABRIDGE_BROWSER_TEST_LAUNCHER;
 const liveBrowserPython = process.env.ABRIDGE_BROWSER_TEST_PYTHON || "python3";
+test("packaged browser preserves the host window and binding", { skip: !liveBrowserLauncher }, async () => {
+  const f = await fixture({ managedBrowserEnabled: true });
+  try {
+    const response = await f.personalBrowserRequest("provision", { revision: 0 });
+    assert.equal(response.status, 200);
+    const handoff = await response.json();
+    const command = promisify(execFile)(
+      liveBrowserPython,
+      ["-I", "-B", join(import.meta.dirname, "../../../tools/tests/browser-host.py"), liveBrowserLauncher!],
+      { timeout: 48_000 },
+    );
+    command.child.stdin?.end(JSON.stringify({ ...handoff, browser_origin: f.serverUrl }));
+    await command;
+    const { binding } = await (await f.personalBrowserRequest("status")).json();
+    assert.equal(binding.device_id, handoff.device_id);
+    assert.equal(binding.revision, handoff.revision);
+  } finally {
+    await f.close();
+  }
+});
+
 test(
   "packaged browser restores an online binding after a failed cutover against a real Server",
   { skip: !liveBrowserLauncher, timeout: 100_000 },
@@ -642,6 +700,157 @@ test(
       await cli("stop").catch(() => {});
       await f.close();
       await rm(state, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  "packaged browser keeps approved and managed devices separate across restarts",
+  { skip: !liveBrowserLauncher, timeout: 120_000 },
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "abridge-pair-"));
+    const f = await fixture({ managedBrowserEnabled: true, liveBrowser: true });
+    const proof = join(root, "ordinary", "connect.json");
+    function launch(instance: string, args: string[], input?: unknown) {
+      const command = promisify(execFile)(liveBrowserPython, ["-I", "-B", liveBrowserLauncher!, ...args], {
+        env: {
+          ...process.env,
+          XDG_CONFIG_HOME: join(root, "config"),
+          ABRIDGE_BROWSER_HOME: join(root, instance),
+        },
+        timeout: 60_000,
+      });
+      command.child.stdin?.end(JSON.stringify(input));
+      return command;
+    }
+    async function connect() {
+      const { stdout } = await launch("ordinary", ["connect", "--server", f.serverUrl, "--json"]);
+      const result = JSON.parse(stdout) as { status: string; authorization_url?: string; device_id?: string };
+      if (result.status === "pending_approval") {
+        assert.deepEqual(Object.keys(result).sort(), ["authorization_url", "expires_at", "status"]);
+        assert.equal((await stat(proof)).mode & 0o777, 0o600);
+        const { id, code_verifier } = JSON.parse(await readFile(proof, "utf8"));
+        assert.ok(result.authorization_url === f.serverUrl + "/?authorize=" + id);
+        assert.ok(!stdout.includes(code_verifier));
+      } else {
+        assert.deepEqual(Object.keys(result).sort(), ["bound", "device_id", "status"]);
+      }
+      return result;
+    }
+    async function call<T>(name: string, args = {}, key?: string) {
+      return f.toolResult<T>(await f.mcp(name, args, key));
+    }
+    async function readProfile(device_id: string) {
+      const { id: session_id, device } = await call<{ id: string; device: { id: string } }>("session_open", {
+        device_id,
+        capabilities: ["browser"],
+      });
+      assert.equal(device.id, device_id);
+      try {
+        const opened = await call<{ status: string }>("browser_open", {
+          session_id,
+          url: f.issuer + "/profile",
+        });
+        assert.equal(opened.status, "executed");
+        const read = await call<{ result: { text: string } }>("browser_read", {
+          session_id,
+          selector: "main",
+        });
+        assert.match(read.result.text, /^[a-f0-9-]{36}$/);
+        return read.result.text;
+      } finally {
+        await call("session_close", { session_id });
+      }
+    }
+    let ordinary: ReturnType<typeof launch> | undefined;
+    try {
+      const response = await f.personalBrowserRequest("provision");
+      assert.equal(response.status, 200);
+      const managed = { ...(await response.json()), browser_origin: f.serverUrl };
+      await launch("managed", ["start"], managed);
+      const pending = await connect();
+      assert.equal(pending.status, "pending_approval");
+      assert.ok(pending.authorization_url);
+      assert.equal((await connect()).authorization_url, pending.authorization_url);
+      const url = new URL(pending.authorization_url);
+      assert.equal(url.origin, f.serverUrl);
+      const login = await f.login("user-a", url.pathname + url.search);
+      assert.equal(login.result.statusCode, 302);
+      const cookie = String(login.result.headers["set-cookie"]).split(";")[0]!;
+      const { id: owner } = await (await fetch(f.serverUrl + "/api/me", { headers: { cookie } })).json();
+      const restricted = f.server.store.createAgentConnection(owner, "Managed only", {
+        mode: "selected",
+        devices: [{ device_id: managed.device_id, capabilities: ["browser"] }],
+      });
+      const route = f.serverUrl + "/api/device-authorizations/" + url.searchParams.get("authorize");
+      const view = await fetch(route, { headers: { cookie } });
+      assert.deepEqual((await view.json()).remote.agent_connections, ["Yuxi 平台连接"]);
+      const decision = await fetch(route + "/decision", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ approve: true, expected_user_id: owner }),
+      });
+      assert.equal(decision.status, 200);
+      assert.equal((await decision.json()).redirect_url, null);
+      // 重复 connect 查询过授权状态，须遵守两秒轮询间隔。
+      await delay(2000);
+      const bound = await connect();
+      await assert.rejects(stat(proof), { code: "ENOENT" });
+      assert.equal(bound.status, "bound");
+      assert.ok(bound.device_id);
+      assert.notEqual(bound.device_id, managed.device_id);
+      const ids = [managed.device_id, bound.device_id].sort();
+      let previous: string[] | undefined;
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass) {
+          const { browser_origin, device_id, revision } = managed;
+          await launch("managed", ["start"], { browser_origin, device_id, revision });
+        }
+        ordinary = launch("ordinary", ["run"]);
+        ordinary.catch(() => {});
+        for (let attempt = 0; ; attempt++) {
+          const { devices } = await call<{ devices: { id: string; status: string }[] }>("devices_list");
+          assert.deepEqual(devices.map((d) => d.id).sort(), ids);
+          if (devices.every((d) => d.status === "online")) break;
+          assert.ok(attempt < 60, "Both browser devices should be online");
+          await delay(250);
+        }
+        const reused = await launch("ordinary", ["run"]);
+        assert.equal(JSON.parse(reused.stdout).device_id, bound.device_id);
+        await assert.rejects(
+          launch("ordinary", ["run", "--headed"]),
+          (error: unknown) =>
+            error instanceof Error &&
+            "stdout" in error &&
+            JSON.parse(String(error.stdout)).error === "restart_required",
+        );
+        const current = await connect();
+        assert.equal(current.status, "connected");
+        assert.equal(current.device_id, bound.device_id);
+        const { binding } = await (await f.personalBrowserRequest("status")).json();
+        assert.equal(binding.device_id, managed.device_id);
+        assert.equal(binding.revision, managed.revision);
+        assert.equal(binding.installation_id, managed.installation_id);
+        const denied: { error: { code: string } } = await call(
+          "session_open",
+          { device_id: bound.device_id, capabilities: ["browser"] },
+          restricted.key,
+        );
+        assert.equal(denied.error.code, "not_found");
+        const markers = await Promise.all(ids.map(readProfile));
+        assert.notEqual(markers[0], markers[1]);
+        if (previous) assert.deepEqual(markers, previous);
+        previous = markers;
+        await launch("ordinary", ["stop"]);
+        await ordinary;
+        await launch("managed", ["stop"]);
+      }
+    } finally {
+      if (ordinary?.child.exitCode === null) ordinary.child.kill();
+      await ordinary?.catch(() => {});
+      await launch("managed", ["stop"]).catch(() => {});
+      await f.close();
+      await rm(root, { recursive: true, force: true });
     }
   },
 );
@@ -750,27 +959,7 @@ test("personal enrollment gives the normal OIDC account an ordinary browser", as
   const origin = "http://127.0.0.1:43219";
   const { personalBrowserRequest: request, redeemBrowser: redeem } = f;
   let socket: WebSocket | undefined;
-  async function mcp(name: string, args = {}, subject = "user-a") {
-    return fetch(f.serverUrl + "/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + (await f.token(subject)),
-        "content-type": "application/json",
-        accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
-    });
-  }
-  async function toolResult<T>(response: Response): Promise<T> {
-    assert.equal(response.status, 200);
-    const body = (await response.json()) as { result: { content: { text: string }[] } };
-    return JSON.parse(body.result.content[0]!.text) as T;
-  }
+  const { mcp, toolResult } = f;
   try {
     assert.equal((await (await request("status")).json()).binding, null);
     assert.deepEqual(f.server.store.users(), []);
@@ -821,7 +1010,7 @@ test("personal enrollment gives the normal OIDC account an ordinary browser", as
     const readMcpDevices = async (subject = "user-a") =>
       (
         await toolResult<{ devices: { id: string; status: string; available: { browser: boolean } }[] }>(
-          await mcp("devices_list", {}, subject),
+          await mcp("devices_list", {}, await f.token(subject)),
         )
       ).devices;
     const args = { device_id, capabilities: ["browser"] };

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-    printf '%s\n' '用法：bash install-browser-client.sh [aBridge HTTP(S) 根地址]'
+    printf '%s\n' '用法：bash install-browser-client.sh [--install-only | aBridge HTTP(S) 根地址]'
 }
 
 unit_quote() {
@@ -53,32 +53,6 @@ EOF
 }
 
 resolve_environment() {
-    # 重写 unit 时沿用既有服务与用户管理器的环境，避免重跑后 Chromium 路径或 Profile 丢失。
-    "$1" -I -c '
-import os
-import shlex
-import sys
-
-config = dict(line.split("=", 1) for line in sys.argv[1].splitlines() if "=" in line)
-manager = dict(line.split("=", 1) for line in sys.argv[2].splitlines() if "=" in line)
-existing = {}
-if config.get("FragmentPath") and "Environment" in config:
-    try:
-        existing = dict(word.replace("\\$", "$").replace("\\`", "`").split("=", 1)
-                        for word in shlex.split(config["Environment"]))
-    except ValueError:
-        existing = {}
-for name in ("ABRIDGE_BROWSER_HOME", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"):
-    value = existing.get(name) or manager.get(name) or os.environ.get(name)
-    if value is None:
-        continue
-    if not value.isprintable():
-        sys.exit("服务环境包含控制字符，未停止或替换服务。")
-    print(f"{name}={value}")
-' "$2" "$3"
-}
-
-resolve_home() {
     # 使用已展开的服务环境锁定 Profile，避免重跑安装器时切换绑定目录。
     "$1" -I -c '
 import os
@@ -91,7 +65,8 @@ config = dict(line.split("=", 1) for line in sys.argv[1].splitlines() if "=" in 
 manager = dict(line.split("=", 1) for line in sys.argv[3].splitlines() if "=" in line)
 default = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/abridge-client-browser"
 target = os.environ.get("ABRIDGE_BROWSER_HOME")
-home = pathlib.Path(target or default).resolve()
+environment = {}
+home = pathlib.Path(target or manager.get("ABRIDGE_BROWSER_HOME") or default)
 if config.get("FragmentPath"):
     if config.get("LoadState") != "loaded" or "Environment" not in config:
         sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
@@ -105,12 +80,21 @@ if config.get("FragmentPath"):
     if not existing.is_absolute():
         sys.exit("已有服务的 Profile 不是绝对路径，未停止或替换服务。")
     existing = existing.resolve()
-    if target is not None and home != existing:
+    if target is not None and home.resolve() != existing:
         sys.exit("ABRIDGE_BROWSER_HOME 与已有服务的 Profile 不同，未停止或替换服务；请使用原目录重试。")
     home = existing
 elif pathlib.Path(sys.argv[2]).exists() or config.get("LoadState") != "not-found":
     sys.exit("无法核对已有服务的 Profile，未停止或替换服务。")
-print(home)
+elif not home.is_absolute():
+    sys.exit("ABRIDGE_BROWSER_HOME 必须为绝对路径。")
+environment["ABRIDGE_BROWSER_HOME"] = str(home.resolve())
+for name in ("ABRIDGE_BROWSER_HOME", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME"):
+    value = environment.get(name) or manager.get(name) or os.environ.get(name)
+    if value is None:
+        continue
+    if not value.isprintable():
+        sys.exit("服务环境包含控制字符，未停止或替换服务。")
+    print(f"{name}={value}")
 ' "$2" "$3" "$4"
 }
 
@@ -122,7 +106,7 @@ import sys
 binding = json.loads(sys.argv[1])
 if binding.get("revision"):
     sys.exit("当前浏览器由平台托管，请使用普通 Linux 账号的独立绑定。")
-if binding.get("browser_origin") and binding["browser_origin"] != sys.argv[2]:
+if sys.argv[2] and binding.get("browser_origin") and binding["browser_origin"] != sys.argv[2]:
     sys.exit("当前浏览器已绑定其他 aBridge 地址，请核对地址和运行账号。")
 print(binding.get("status", ""))
 ' "$2" "$3"
@@ -206,28 +190,37 @@ main() {
         printf '%s\n' '请从 aBridge 的 GitHub Release 下载生成的安装脚本。' >&2
         exit 2
     fi
-    # Bash 从下载管道读取脚本，交互输入单独走控制终端。
-    if ! { exec 3<> /dev/tty; } 2>/dev/null; then
-        printf '%s\n' '请在交互终端运行。通过 SSH 执行时请分配终端（ssh -t）。' >&2
-        exit 2
-    fi
-    local origin=${1:-}
-    if [[ -z $origin ]]; then
-        printf '%s' 'aBridge HTTP(S) 地址：' >&2
-        if ! IFS= read -r origin <&3; then
+    local origin=${1:-} install_only=false
+    local -a sudo_command=(sudo)
+    if [[ $origin == --install-only ]]; then
+        install_only=true
+        origin=''
+        sudo_command+=(-n)
+        export PIP_NO_INPUT=1
+        exec </dev/null
+    else
+        # Bash 从下载管道读取脚本，交互输入单独走控制终端。
+        if ! { exec 3<> /dev/tty; } 2>/dev/null; then
+            printf '%s\n' '请在交互终端运行。通过 SSH 执行时请分配终端（ssh -t）。' >&2
             exit 2
         fi
+        if [[ -z $origin ]]; then
+            printf '%s' 'aBridge HTTP(S) 地址：' >&2
+            if ! IFS= read -r origin <&3; then
+                exit 2
+            fi
+        fi
+        origin=${origin%/}
+        origin=${origin,,}
+        if [[ ! $origin =~ ^https?://([a-z0-9.-]+|\[[a-f0-9:]+\])(:[0-9]{1,5})?$ ]]; then
+            printf '%s\n' '请输入 aBridge 的 HTTP 或 HTTPS 根地址。' >&2
+            exit 2
+        fi
+        case "$origin" in
+            http://*:80) origin=${origin%:80} ;;
+            https://*:443) origin=${origin%:443} ;;
+        esac
     fi
-    origin=${origin%/}
-    origin=${origin,,}
-    if [[ ! $origin =~ ^https?://([a-z0-9.-]+|\[[a-f0-9:]+\])(:[0-9]{1,5})?$ ]]; then
-        printf '%s\n' '请输入 aBridge 的 HTTP 或 HTTPS 根地址。' >&2
-        exit 2
-    fi
-    case "$origin" in
-        http://*:80) origin=${origin%:80} ;;
-        https://*:443) origin=${origin%:443} ;;
-    esac
     if (( EUID == 0 )) || [[ $(uname -m) != x86_64 ]] || ! command -v apt-get >/dev/null; then
         printf '%s\n' '请在 Ubuntu 或 Debian amd64 上使用可运行 sudo 的普通账号。' >&2
         exit 1
@@ -241,7 +234,12 @@ main() {
     umask 077
     mkdir -p "$install_dir"
     exec 9>"$install_base/.abridge-browser-install.lock"
-    flock 9
+    if [[ $install_only == false ]]; then
+        flock 9
+    elif ! flock -n 9; then
+        printf '%s\n' '已有安装任务正在运行，请稍后重试。' >&2
+        exit 1
+    fi
     local service=abridge-browser.service
     local unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$service"
     if [[ -e $unit || -L $unit ]]; then
@@ -278,9 +276,9 @@ main() {
         printf '%s\n' '需要 3.10 或更高版本的系统 python3，请先安装或升级后重试。' >&2
         exit 1
     fi
-    if [[ ! -f "$install_dir/.installed" || ! -x "$python" || ! -x "$client" ]]; then
-        sudo apt-get update
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl python3-venv
+    if [[ ! -f "$install_dir/.installed" || ! -x "$python" || ! -x "$client" || ! -f "$install_dir/abridge_browser.py" || ! -f "$install_dir/abridge_connect.py" ]]; then
+        "${sudo_command[@]}" apt-get update
+        "${sudo_command[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl python3-venv
         (
             download_dir=$(mktemp -d)
             trap 'rm -rf -- "$download_dir"' EXIT
@@ -291,27 +289,31 @@ main() {
         )
         python3 -m venv "$install_dir/.venv"
         "$python" -m pip install -r "$install_dir/requirements.txt"
-        sudo env DEBIAN_FRONTEND=noninteractive "$python" -m playwright install-deps chromium
+        "${sudo_command[@]}" env DEBIAN_FRONTEND=noninteractive "$python" -m playwright install-deps chromium
         "$python" -m playwright install --no-shell chromium
         touch "$install_dir/.installed"
     fi
 
-    local status state home prior assignments assignment bound=false
-    home=$(resolve_home "$python" "$service_config" "$unit" "$manager_env")
-    export ABRIDGE_BROWSER_HOME=$home
-    if ! assignments=$(resolve_environment "$python" "$service_config" "$manager_env"); then
-        return 1
-    fi
-    local -a environment=()
-    while IFS= read -r assignment; do
-        if [[ -n $assignment ]]; then
-            environment+=("$assignment")
-        fi
-    done <<< "$assignments"
-    # status 发现撤销会删除 binding.json；先保留地址/平台边界，避免误停托管实例。
+    local status state home prior assignments bound=false
+    assignments=$(resolve_environment "$python" "$service_config" "$unit" "$manager_env")
+    local -a environment
+    mapfile -t environment <<< "$assignments"
+    export "${environment[@]}"
+    home=$ABRIDGE_BROWSER_HOME
+    # 先核对原绑定的地址和平台归属，避免误停托管实例。
     prior=$("$python" -I -c 'import pathlib, sys; p = pathlib.Path(sys.argv[1]) / "binding.json"; print(p.read_text() if p.exists() else "{}")' "$home")
     validate_binding "$python" "$prior" "$origin" >/dev/null
     validate_runtime "$python" "$home" "$unit"
+    if [[ $install_only == true ]]; then
+        if ! sudo -n loginctl enable-linger "$EUID"; then
+            printf '%s\n' '无法启用用户后台服务。请确认当前账号可用 sudo -n 执行安装命令，或改用交互安装。' >&2
+            exit 1
+        fi
+        install_service "$unit" "$python" "$client" "${environment[@]}"
+        systemctl --user daemon-reload
+        printf '已安装浏览器客户端和用户服务。连接命令：\nABRIDGE_BROWSER_HOME=%q %q -I %q connect --server https://bridge.example.com --json\n' "$home" "$python" "$client"
+        return
+    fi
     if ! status=$("$python" -I "$client" status); then
         printf '%s\n' '无法读取浏览器绑定状态，未停止或替换服务。' >&2
         return 1
@@ -351,7 +353,7 @@ main() {
             return 1
         fi
         if [[ $state == unbound && $bound == false ]]; then
-            # 运行中撤销会删除 binding.json；停服并等待真实锁释放后重新交互绑定。
+            # 运行中撤销后先停服，等待 Profile 锁释放后重新交互绑定。
             if [[ -f $unit ]] && ! systemctl --user stop "$service"; then
                 printf '%s\n' '无法停止安装器托管服务，未执行绑定；请检查服务后重试。' >&2
                 return 1
