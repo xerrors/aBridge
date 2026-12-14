@@ -1,8 +1,7 @@
 /** Opt-in native-browser regressions. Uses only an isolated fixture/profile, never personal pages. */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import manifest from "../evaluations/MiniWoB++/miniwob-agent-source.json" with { type: "json" };
-import { createBenchmarkEnvironment } from "../evaluations/MiniWoB++/environment.js";
+import { createBrowserRegressionEnvironment } from "./browser-regression-environment.js";
 
 const baseline = process.argv.includes("--baseline");
 const focusBaseline = process.argv.includes("--focus-baseline");
@@ -38,7 +37,7 @@ const fixture = createServer((_request, response) => {
 await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
 const address = fixture.address();
 if (!address || typeof address === "string") throw Error("Fixture did not start");
-const env = await createBenchmarkEnvironment({ manifest }).catch(async (error) => {
+const env = await createBrowserRegressionEnvironment().catch(async (error) => {
   await new Promise<void>((resolve) => fixture.close(() => resolve()));
   throw error;
 });

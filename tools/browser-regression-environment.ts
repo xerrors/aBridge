@@ -1,99 +1,47 @@
-/** Real, isolated browser benchmark bootstrap. No model, mock extension or process signal ownership. */
+/** Starts an isolated Server and real Chrome extension for browser regressions. */
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer } from "../../apps/server/src/server.js";
-import { launchBenchmarkChrome } from "./chrome.js";
-import { serveMiniwob, type SourceManifest } from "./miniwob.js";
+import { createServer } from "../apps/server/src/server.js";
+import { launchRegressionChrome } from "./browser-regression-chrome.js";
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export interface BenchmarkEnvironment {
-  url: string;
-  token: string;
+interface BrowserRegressionEnvironment {
   deviceId: string;
-  fixtureUrl: string;
   runDirectory: string;
-  browserVersion: string;
   call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   runCode(session: string, code: string): Promise<Record<string, unknown>>;
-  targetUrls(): Promise<string[]>;
   close(): Promise<void>;
 }
 
-export async function createBenchmarkEnvironment(options: {
-  manifest: SourceManifest;
-  chromeExecutable?: string;
-  signal?: AbortSignal;
-}): Promise<BenchmarkEnvironment> {
-  let stopped = false;
-  function ensureActive() {
-    options.signal?.throwIfAborted();
-    if (stopped) throw Error("Benchmark environment closed");
-  }
-  ensureActive();
-  const root = resolve(import.meta.dirname, "../..");
-  await mkdir(join(root, ".local/bench/runs"), { recursive: true });
-  ensureActive();
-  const runDirectory = await mkdtemp(join(root, ".local/bench/runs/agent-"));
+export async function createBrowserRegressionEnvironment(): Promise<BrowserRegressionEnvironment> {
+  const root = resolve(import.meta.dirname, "..");
+  const runs = join(root, ".local/browser-reliability");
+  await mkdir(runs, { recursive: true });
+  const runDirectory = await mkdtemp(join(runs, "run-"));
   await chmod(runDirectory, 0o700);
-  ensureActive();
-  let fixturePromise: ReturnType<typeof serveMiniwob> | undefined;
-  let serverPromise: ReturnType<typeof createServer> | undefined;
-  let serverStartPromise: Promise<string> | undefined;
-  let launchingChrome: ReturnType<typeof launchBenchmarkChrome> | undefined;
+  let server: Awaited<ReturnType<typeof createServer>> | undefined;
+  let browser: Awaited<ReturnType<typeof launchRegressionChrome>> | undefined;
   let closing: Promise<void> | undefined;
   let mcpCalls = 0;
   function close(): Promise<void> {
-    stopped = true;
     closing ??= (async () => {
-      options.signal?.removeEventListener("abort", abort);
-      const results = await Promise.allSettled([
-        launchingChrome?.then(
-          (browser) => browser.close(),
-          () => undefined,
-        ),
-        serverPromise?.then(
-          async (server) => {
-            await serverStartPromise?.catch(() => undefined);
-            return server.close();
-          },
-          () => undefined,
-        ),
-        fixturePromise?.then(
-          (fixture) => fixture.close(),
-          () => undefined,
-        ),
-      ]);
+      const results = await Promise.allSettled([browser?.close(), server?.close()]);
       const failed = results.find((result) => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
     })();
     return closing;
   }
-  function abort() {
-    void close().catch(() => undefined);
-  }
-  options.signal?.addEventListener("abort", abort, { once: true });
   try {
-    ensureActive();
-    fixturePromise = serveMiniwob(
-      join(root, ".local/bench/cache", options.manifest.commit),
-      options.manifest,
-    );
-    const fixture = await fixturePromise;
-    ensureActive();
-    serverPromise = createServer({ dbPath: join(runDirectory, "server.db"), port: 0 });
-    const server = await serverPromise;
-    ensureActive();
-    serverStartPromise = server.start();
-    const url = await serverStartPromise;
-    ensureActive();
-    const user = await server.store.createUser("benchmark-owner", randomUUID());
-    const device = server.store.createDevice(user.id, "Isolated benchmark browser", ["browser"], "browser");
-    const { key } = server.store.createAgentConnection(user.id, "Benchmark MCP", {
+    server = await createServer({ dbPath: join(runDirectory, "server.db"), port: 0 });
+    const url = await server.start();
+    const user = await server.store.createUser("regression-owner", randomUUID());
+    const device = server.store.createDevice(user.id, "Isolated regression browser", ["browser"], "browser");
+    const { key } = server.store.createAgentConnection(user.id, "Regression MCP", {
       mode: "selected",
       devices: [{ device_id: device.device.id, capabilities: ["browser"] }],
     });
@@ -113,22 +61,16 @@ export async function createBenchmarkEnvironment(options: {
       .slice(0, 32)
       .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
     await writeFile(join(extensionPath, "manifest.json"), JSON.stringify(manifest, null, 2));
-    ensureActive();
-    launchingChrome = launchBenchmarkChrome({
-      executable: options.chromeExecutable,
+    browser = await launchRegressionChrome({
       extensionPath,
       profilePath: join(runDirectory, "profile"),
       logPath: join(runDirectory, "chrome.log"),
     });
-    const chrome = await launchingChrome;
-    ensureActive();
-    const browser = chrome;
     const first = (await browser.targets()).find((target) => target.type === "page");
     if (!first) throw Error("Chrome did not create its bootstrap page");
     const bootstrap = await browser.connectTarget(first.id);
     let worker;
     for (let i = 0; i < 100; i++) {
-      ensureActive();
       worker = (await browser.targets()).find(
         (target) =>
           target.type === "service_worker" && target.url === `chrome-extension://${extensionId}/worker.js`,
@@ -145,7 +87,6 @@ export async function createBenchmarkEnvironment(options: {
     const popup = await browser.connectTarget(popupTarget.targetId);
     let ready = false;
     for (let i = 0; i < 100; i++) {
-      ensureActive();
       ready = await popup
         .evaluate<boolean>("typeof chrome !== 'undefined' && !!chrome.runtime?.id")
         .catch(() => false);
@@ -177,7 +118,6 @@ export async function createBenchmarkEnvironment(options: {
     if (!record(bind) || bind.ok !== true) throw Error("Disposable extension binding rejected");
     let connectionStatus: unknown;
     for (let i = 0; i < 150; i++) {
-      ensureActive();
       const status = await popup.evaluate<unknown>("chrome.runtime.sendMessage({type:'status'})");
       connectionStatus = status;
       if (record(status) && status.connected === true) {
@@ -196,7 +136,7 @@ export async function createBenchmarkEnvironment(options: {
       throw Error("Extension did not connect to the isolated Server");
     }
     async function call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-      ensureActive();
+      if (closing) throw Error("Browser regression environment is closed");
       mcpCalls++;
       const response = await fetch(url + "/mcp", {
         method: "POST",
@@ -211,9 +151,7 @@ export async function createBenchmarkEnvironment(options: {
           method: "tools/call",
           params: { name, arguments: args },
         }),
-        signal: options.signal
-          ? AbortSignal.any([options.signal, AbortSignal.timeout(40_000)])
-          : AbortSignal.timeout(40_000),
+        signal: AbortSignal.timeout(40_000),
       });
       if (!response.ok) throw Error(`MCP HTTP ${response.status}`);
       const envelope: unknown = await response.json();
@@ -247,22 +185,11 @@ export async function createBenchmarkEnvironment(options: {
       if (!record(response.result)) throw Error("Browser execution returned no result");
       return response.result;
     }
-    ensureActive();
     return {
-      url,
-      token: key,
       deviceId: device.device.id,
-      fixtureUrl: fixture.url,
       runDirectory,
-      browserVersion: browser.browserVersion,
       call,
       runCode,
-      async targetUrls() {
-        ensureActive();
-        return (await browser.targets())
-          .filter((target) => target.type === "page")
-          .map((target) => target.url);
-      },
       close,
     };
   } catch (error) {

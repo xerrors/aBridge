@@ -9,13 +9,13 @@ import WebSocket from "ws";
 const STARTUP_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 
-export interface CdpClient {
+interface CdpClient {
   send<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>;
   evaluate<T>(expression: string, options?: { awaitPromise?: boolean; userGesture?: boolean }): Promise<T>;
   close(): Promise<void>;
 }
 
-export interface BenchmarkTarget {
+interface ChromeTarget {
   id: string;
   type: string;
   url: string;
@@ -26,8 +26,8 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function findExecutable(explicit?: string): Promise<string> {
-  const configured = explicit ?? process.env.ABRIDGE_BENCH_CHROME;
+async function findExecutable(): Promise<string> {
+  const configured = process.env.ABRIDGE_BENCH_CHROME;
   if (configured) {
     await access(configured, constants.X_OK);
     return configured;
@@ -74,7 +74,7 @@ async function findExecutable(explicit?: string): Promise<string> {
 async function connectCdp(endpoint: string): Promise<CdpClient> {
   const url = new URL(endpoint);
   if (url.protocol !== "ws:" || !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
-    throw new Error("Benchmark CDP endpoint must use loopback WebSocket");
+    throw new Error("Regression CDP endpoint must use loopback WebSocket");
   }
   const socket = new WebSocket(url, { handshakeTimeout: COMMAND_TIMEOUT_MS });
   let nextId = 0;
@@ -162,24 +162,22 @@ async function stopChild(child: ChildProcess): Promise<void> {
   });
 }
 
-export async function launchBenchmarkChrome(options: {
-  executable?: string;
+export async function launchRegressionChrome(options: {
   extensionPath: string;
   profilePath: string;
   logPath: string;
 }): Promise<{
-  browserVersion: string;
-  targets(): Promise<BenchmarkTarget[]>;
+  targets(): Promise<ChromeTarget[]>;
   connectTarget(id: string): Promise<CdpClient>;
   close(): Promise<void>;
 }> {
-  const executable = await findExecutable(options.executable);
+  const executable = await findExecutable();
   const extensionPath = resolve(options.extensionPath);
   const profilePath = resolve(options.profilePath);
   await access(join(extensionPath, "manifest.json"));
   await mkdir(profilePath, { recursive: true, mode: 0o700 });
   if ((await readdir(profilePath)).length)
-    throw new Error("Benchmark Chrome requires a new, empty profile directory");
+    throw new Error("Regression Chrome requires a new, empty profile directory");
   await chmod(profilePath, 0o700);
   await mkdir(dirname(resolve(options.logPath)), { recursive: true });
   const log = await open(options.logPath, "w", 0o600);
@@ -220,7 +218,7 @@ export async function launchBenchmarkChrome(options: {
     while (Date.now() < deadline) {
       if (spawnError) throw spawnError;
       if (child.exitCode !== null || child.signalCode !== null)
-        throw new Error("Benchmark Chrome exited during startup; inspect its log");
+        throw new Error("Regression Chrome exited during startup; inspect its log");
       const activePort = await readFile(join(profilePath, "DevToolsActivePort"), "utf8").catch(() => "");
       const value = Number(activePort.split("\n")[0]);
       if (Number.isInteger(value) && value > 0 && value <= 65535) {
@@ -229,9 +227,9 @@ export async function launchBenchmarkChrome(options: {
       }
       await delay(100);
     }
-    if (!port) throw new Error("Benchmark Chrome startup timed out; inspect its log");
+    if (!port) throw new Error("Regression Chrome startup timed out; inspect its log");
     const getJson = async (path: string): Promise<unknown> => {
-      if (closed) throw new Error("Benchmark Chrome is closed");
+      if (closed) throw new Error("Regression Chrome is closed");
       const response = await fetch(`http://127.0.0.1:${port}${path}`, {
         signal: AbortSignal.timeout(COMMAND_TIMEOUT_MS),
       });
@@ -241,7 +239,7 @@ export async function launchBenchmarkChrome(options: {
     const version = await getJson("/json/version");
     if (!record(version) || typeof version.Browser !== "string")
       throw new Error("Invalid Chrome version response");
-    const targets = async (): Promise<BenchmarkTarget[]> => {
+    const targets = async (): Promise<ChromeTarget[]> => {
       const values = await getJson("/json/list");
       if (!Array.isArray(values)) throw new Error("Invalid Chrome targets response");
       return values.map((value: unknown) => {
@@ -264,7 +262,6 @@ export async function launchBenchmarkChrome(options: {
       });
     };
     return {
-      browserVersion: version.Browser,
       targets,
       async connectTarget(id) {
         const target = (await targets()).find((item) => item.id === id);
@@ -272,7 +269,7 @@ export async function launchBenchmarkChrome(options: {
         const client = await connectCdp(target.webSocketDebuggerUrl);
         if (closed) {
           await client.close();
-          throw new Error("Benchmark Chrome is closed");
+          throw new Error("Regression Chrome is closed");
         }
         clients.add(client);
         return client;
