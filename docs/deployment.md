@@ -290,7 +290,7 @@ bash install-browser-client.sh --install-only
 .venv/bin/python -I ./abridge-client-browser run --headed --foreground-tabs
 ```
 
-`run` 占用当前终端。托管平台可用 `start` 加同样的参数，通过私有 stdin 传入下节的登记信息。重复执行 `run` 或 `start` 会复用同一实例。启动参数不一致时返回 `restart_required`，由宿主决定何时停止并重启。关闭最后一个窗口或调用 `stop` 会结束实例，保留浏览器资料。服务离线或绑定失败时，已启动的窗口仍可使用。
+`run` 占用当前终端。无头模式需要已有绑定。首次手动授权可用 `run --headed` 打开窗口。托管平台可用 `start` 加同样的参数，通过私有 stdin 传入下节的登记信息。重复执行 `run` 或 `start` 会复用同一实例。启动参数不一致时返回 `restart_required`，由宿主决定何时停止并重启。关闭最后一个窗口或调用 `stop` 会结束实例，保留浏览器资料。服务离线或绑定失败时，已启动的窗口仍可使用。
 
 启动配置保存在状态目录的 `config.toml`，以下各项均可省略。命令行的 `--headed`、`--foreground-tabs`、`--profile-dir` 和 `--executable-path` 优先。两个开关默认关闭，可用 `--no-headed` 和 `--no-foreground-tabs` 覆盖配置。
 

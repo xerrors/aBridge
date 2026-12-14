@@ -94,6 +94,15 @@ function succeeded(result: ReturnType<typeof shell>) {
   assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
 }
 
+test("browser CLI recovers pending approvals and validates launch options", { skip: linuxOnly }, () => {
+  execFileSync("python3", [
+    "-I",
+    "-B",
+    join(root, "tools/tests/browser-connect.py"),
+    join(root, "apps/browser-client/abridge-client-browser"),
+  ]);
+});
+
 test(
   "browser package generates an executable installer and release uploads verified assets",
   { skip: linuxOnly },

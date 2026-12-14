@@ -13,7 +13,7 @@ import subprocess
 import time
 from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 
 from playwright.sync_api import Error
 
@@ -80,8 +80,8 @@ def resume(path: Path, data: dict, context, cancel: bool) -> dict:
             if exc.code == 409:
                 adapter.save_private(path, {**data, "claiming": True})
                 return {"status": "outcome_unknown"}
-        elif isinstance(exc, URLError) and isinstance(exc.reason, (ConnectionRefusedError, socket.gaierror)):
-            # 尚未建立连接，服务端没有收到请求。
+        elif isinstance(exc, adapter.BodyNotSent):
+            # 服务端没有收到领取证明。
             adapter.save_private(path, data)
             return {"status": "offline"}
         return {"status": "cancel_failed" if cancel else "outcome_unknown"}
@@ -106,13 +106,15 @@ def resume(path: Path, data: dict, context, cancel: bool) -> dict:
                 or not re.fullmatch(r"[A-Za-z0-9_-]+", device_id)
                 or not isinstance(response["key"], str) or not response["key"]):
             return {"status": "outcome_unknown"}
+        adapter.save_private(path, {**data, "claiming": True, "device_id": device_id})
         binding = {"browser_origin": origin, "device_id": device_id, "revision": 0}
         try:
-            adapter.activate_binding(context, path.parent, binding, key=response["key"])
+            state = adapter.activate_binding(context, path.parent, binding, key=response["key"])
         except (Error, OSError, ValueError):
-            state = adapter.describe(path.parent, context)
-            if not all(state.get(k) == v for k, v in binding.items()):
-                return {"status": "outcome_unknown"}
+            state = adapter.status(context, path.parent)
+        if not state.get("bound") or not all(state.get(k) == v for k, v in binding.items()):
+            return {"status": "outcome_unknown"}
+        adapter.sync_binding(path.parent, state)
     except (Error, OSError, ValueError, TypeError, KeyError):
         return {"status": "outcome_unknown"}
     path.unlink()
@@ -142,9 +144,16 @@ def connect(home: Path, origin: str, profile: str, cancel: bool, status, stopped
     if cancel:
         return resume(path, data, None, True) if data else {"status": "no_pending_request"}
 
+    def unrelated_claim(state):
+        return data and data.get("claiming") and (
+            not data.get("device_id") or data["device_id"] != state.get("device_id")
+        )
+
     state = status()
     if error := conflict(state, origin):
         return {"status": error}
+    if state["running"] and unrelated_claim(state):
+        return {"status": "outcome_unknown"}
     if state["running"] and not state["bound"]:
         return {"status": "browser_running"}
     if not state["running"] and (data or Path(profile).exists() or state["bound"]):
@@ -155,6 +164,8 @@ def connect(home: Path, origin: str, profile: str, cancel: bool, status, stopped
                     adapter.sync_binding(home, current)
                 return {"status": error}
             if current["bound"]:
+                if unrelated_claim(current):
+                    return {"status": "outcome_unknown"}
                 adapter.sync_binding(home, current)
                 state = adapter.describe(home)
             elif state["bound"]:

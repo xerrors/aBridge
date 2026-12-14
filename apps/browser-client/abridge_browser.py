@@ -8,6 +8,7 @@ import time
 import urllib.request
 from contextlib import contextmanager, suppress
 from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
@@ -55,13 +56,28 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return
 
 
+class BodyNotSent(OSError):
+    """请求正文尚未交给网络连接。"""
+
+
 def request_json(origin: str, path: str, *, body=None, key=None, method=None) -> dict:
     """凭据只发往指定服务，禁止继承代理或跟随重定向。"""
     headers = {"Content-Type": "application/json"} if body is not None else {"Authorization": f"Bearer {key}"}
-    data = json.dumps(body).encode() if body is not None else None
+    # http.client 在建连并发送请求头后才读取正文。读取开始后不能假设领取证明未发出。
+    data = BytesIO(json.dumps(body).encode()) if body is not None else None
+    if data is not None:
+        headers["Content-Length"] = str(data.getbuffer().nbytes)
     request = urllib.request.Request(origin + path, data=data, headers=headers, method=method)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=6) as response:
+    try:
+        response = opener.open(request, timeout=6)
+    except urllib.error.HTTPError:
+        raise
+    except OSError as exc:
+        if data is not None and data.tell() == 0:
+            raise BodyNotSent() from exc
+        raise
+    with response:
         result = json.loads(response.read(16384))
     if not isinstance(result, dict):
         raise ValueError("invalid server response")

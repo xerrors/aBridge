@@ -768,6 +768,7 @@ test(
       assert.equal(response.status, 200);
       const managed = { ...(await response.json()), browser_origin: f.serverUrl };
       await launch("managed", ["start"], managed);
+      await assert.rejects(launch("ordinary", ["run"]), { code: 1 });
       const pending = await connect();
       assert.equal(pending.status, "pending_approval");
       assert.ok(pending.authorization_url);

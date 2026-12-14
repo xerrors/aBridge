@@ -79,12 +79,20 @@ def launch_options(home: Path, args) -> dict:
         value = getattr(args, name, None)
         if value is not None:
             options[name] = value
+    return validate_options(options)
+
+
+def validate_options(options: dict) -> dict:
+    if not isinstance(options, dict) or options.keys() != {"headed", "foreground_tabs", "profile_dir", "executable_path"}:
+        raise ValueError("invalid browser options")
     for name in ("headed", "foreground_tabs"):
         if type(options[name]) is not bool:
             raise ValueError("expected boolean")
     for name in ("profile_dir", "executable_path"):
         path = options[name]
-        if path is not None and (not isinstance(path, str) or not Path(path).is_absolute()):
+        if name == "executable_path" and path is None:
+            continue
+        if not isinstance(path, str) or not Path(path).is_absolute() or "\0" in path:
             raise ValueError("expected absolute path")
     return options
 
@@ -124,7 +132,10 @@ def serve(home: Path, options: dict | None) -> None:
 
         try:
             if options is not None:
-                launch((adapter.binding_for(home) or {}).get("browser_origin"))
+                binding = adapter.binding_for(home)
+                if not options["headed"] and not binding:
+                    raise adapter.BindingMissing("headless run requires a binding")
+                launch(binding.get("browser_origin") if binding else None)
             with socket.socket(socket.AF_UNIX) as listener:
                 listener.bind(str(endpoint))
                 listener.listen(2)
@@ -153,10 +164,11 @@ def serve(home: Path, options: dict | None) -> None:
                                 case "start":
                                     handoff = message["handoff"]
                                     server = adapter.validate_handoff(home, handoff)["browser_origin"]
+                                    requested = validate_options(message["options"])
                                     if context is None:
-                                        options = message["options"]
+                                        options = requested
                                         launch(server)
-                                    elif options != message["options"] or origin != server:
+                                    elif options != requested or origin != server:
                                         raise RestartRequired()
                                     result = adapter.activate(context, home, handoff)
                                 case "stop":
@@ -167,7 +179,7 @@ def serve(home: Path, options: dict | None) -> None:
                                         context = None
                                     result = adapter.describe(home)
                                 case "status":
-                                    if "options" in message and options != message["options"]:
+                                    if "options" in message and options != validate_options(message["options"]):
                                         raise RestartRequired()
                                     if ("profile_dir" in message and context is not None
                                             and str(Path(options["profile_dir"]).resolve()) != message["profile_dir"]):
