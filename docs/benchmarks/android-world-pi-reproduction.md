@@ -21,7 +21,7 @@
 
 ## 安装并校验题单
 
-从本仓库根目录执行。使用 Python 3.11、Node.js 22.19 或更新版本（历史运行用 22.23.5），以及 Android SDK 的 Emulator 和 Platform-Tools。还需要 `ffmpeg` 准备官方媒体任务、`lsof` 校验模拟器监听端口。构建 APK 需要 JDK 17 和 Android SDK Platform 36。[Android 构建说明](../../apps/android/README.md)
+从本仓库根目录执行。使用 Python 3.11、Node.js 22.19 或更新版本（历史运行用 22.23.5），以及 Android SDK 的 Emulator 和 Platform-Tools。还需要 `ffmpeg` 准备官方媒体任务、`lsof` 校验模拟器监听端口。构建 APK 需要 JDK 17 和 Android SDK Platform 36。[Android 构建说明](https://github.com/xerrors/aBridge/blob/main/apps/android/README.md)
 
 ```sh
 umask 077
