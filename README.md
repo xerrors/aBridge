@@ -133,13 +133,13 @@ OIDC 用于登录管理台。通过 Yuxi 调用 MCP 时，还需要启用委托�
 
 <!-- benchmark:coverage:start -->
 
-| 客户端                 | 公开 Agent 任务                                            | 已验证的范围                                                  | 证据                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Chrome 扩展**        | MiniWoB++ **12/12**                                        | 实际 Chrome 扩展，6 类网页任务                                | [方法](docs/benchmarks/miniwob.md) · [数据](docs/benchmarks/miniwob-v2-results.json)                                                                                 |
-| **Android 预览**       | AndroidWorld 回归 **15/15（100%）**；挑战 **15/30（50%）** | Android 13 模拟器，覆盖文件管理、笔记和跨应用任务             | [方法](docs/benchmarks/android-world.md) · [回归数据](docs/benchmarks/android-world-results.json) · [挑战数据](docs/benchmarks/android-world-challenge-results.json) |
-| **macOS App**          | 暂无公开任务分数                                           | 原生 App 构建、设备连接与执行回归                             | [原生验证](tools/README.md)                                                                                                                                          |
-| **Windows 客户端预览** | 暂无公开任务分数                                           | Windows x64 CI 验包，覆盖设备绑定、权限控制、Shell 和文件操作 | [Windows 验证](docs/windows-client.md#验证)                                                                                                                          |
-| **Linux CLI**          | 暂无公开任务分数                                           | amd64 / arm64 CI，真实 Server 联调覆盖 Shell 和文件工具       | [Linux 验证](apps/linux-client/README.md)                                                                                                                            |
+| 客户端                     | 公开 Agent 任务                   | 已验证的范围                                                  | 证据                                                                                                        |
+| -------------------------- | --------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **Chrome 扩展**            | MiniWoB++ **12/12**               | 实际 Chrome 扩展，6 类网页任务                                | [方法](docs/benchmarks/miniwob.md) · [数据](docs/benchmarks/miniwob-v2-results.json)                        |
+| **Android 历史内部候选版** | AndroidWorld **96/114（84.21%）** | 三台 Android 13 模拟器，覆盖 116 个官方任务模板               | [评测报告](docs/benchmarks/android-world-pi.md) · [逐题数据](docs/benchmarks/android-world-pi-results.json) |
+| **macOS App**              | 暂无公开任务分数                  | 原生 App 构建、设备连接与执行回归                             | [原生验证](tools/README.md)                                                                                 |
+| **Windows 客户端预览**     | 暂无公开任务分数                  | Windows x64 CI 验包，覆盖设备绑定、权限控制、Shell 和文件操作 | [Windows 验证](docs/windows-client.md#验证)                                                                 |
+| **Linux CLI**              | 暂无公开任务分数                  | amd64 / arm64 CI，真实 Server 联调覆盖 Shell 和文件工具       | [Linux 验证](apps/linux-client/README.md)                                                                   |
 
 <!-- benchmark:coverage:end -->
 
@@ -185,7 +185,47 @@ npm run benchmark:miniwob
 
 ### AndroidWorld
 
-两台 Pixel 6 / Android 13 模拟器负责运行公开任务。Agent 通过 Android 客户端观察和操作，AndroidWorld 生成数据并独立判分。回归集覆盖文件管理与笔记编辑，挑战集增加了跨应用录入和长流程任务。独立的直接文件接口验收 **3/3**，单列于 [AndroidWorld 报告](docs/benchmarks/android-world.md)。
+<!-- benchmark:android-world:start -->
+
+AndroidWorld 评估 Agent 在 Android 应用里完成操作和回答问题的能力，例如移动音频文件，或查询 OpenTracks 中本周某类活动的次数。
+
+2026 年 12 月 14 日，历史内部 aBridge 候选版在三台 Android 13 模拟器上使用 Pi 1.9.0 和 DeepSeek V4.1 Flash，覆盖 AndroidWorld 全部 116 个官方任务模板，每个模板运行 1 个用例。
+
+首次执行为 **92/114（80.70%）**，环境故障恢复后为 **96/114（84.21%）**。官方评分为 1 的用例计为通过。两道已知环境故障题（C030、C039）事先排除计分，其余用例仅在环境故障时重试。[评测报告（含任务类型统计）](docs/benchmarks/android-world-pi.md) · [逐题数据](docs/benchmarks/android-world-pi-results.json)
+
+[如何复现](docs/benchmarks/android-world-pi-reproduction.md) · [中文系统 Prompt](tools/android-world/pi-system-prompt.txt) · [116 题输入](tools/android-world/pi/cases.csv) · [Pi 运行代码](tools/android-world/pi/run.mjs)
+
+下表按论文 Figure 2(c) 的 13 个能力标签排列。每道题可有多个标签，分项不能相加。114 道计分题中，有 13 道未标注下表中的任何标签，仍计入总成绩。[AndroidWorld 论文](https://arxiv.org/pdf/2405.14573#page=5)
+
+| 官方标签              | 中文名称     | 题目数 | 通过 / 计分 |  通过率 |
+| --------------------- | ------------ | -----: | ----------: | ------: |
+| Data Entry            | 数据录入     |     34 |       26/34 |  76.47% |
+| Screen Reading        | 屏幕内容读取 |     24 |       19/24 |  79.17% |
+| Search                | 搜索         |     22 |       19/21 |  90.48% |
+| Information Retrieval | 信息检索     |     19 |       14/19 |  73.68% |
+| Data Edit             | 数据编辑     |     19 |       17/19 |  89.47% |
+| Complex UI            | 复杂界面理解 |     18 |       14/17 |  82.35% |
+| Repetition            | 重复操作     |     12 |        8/12 |  66.67% |
+| Multi App             | 跨应用操作   |      8 |         5/8 |  62.50% |
+| Transcription         | 内容转录     |      8 |         7/8 |  87.50% |
+| Requires Setup        | 前置环境设置 |      7 |         7/7 | 100.00% |
+| Math Counting         | 计算与计数   |      7 |         5/7 |  71.43% |
+| Verification          | 结果核验     |      7 |         7/7 | 100.00% |
+| Memorization          | 信息记忆     |      6 |         4/6 |  66.67% |
+
+<details>
+<summary>复现步骤</summary>
+
+1. 按[复现指南](docs/benchmarks/android-world-pi-reproduction.md)安装依赖、构建待测 APK 并准备专用 Android 模拟器。
+2. 从仓库根目录运行 `python tools/android-world/pi/runner.py verify`，离线校验全部 116 题。
+3. 按指南执行 `prepare`、启动网关，再执行 `run`。在 `prepare` 和 `run` 都加 `--case B010` 可试跑一题，省略该参数则跑全量。试跑和全量运行均调用 DeepSeek API 并产生费用。
+4. 在运行输出目录的 `summary.json` 查看官方评分汇总。
+
+</details>
+
+<!-- benchmark:android-world:end -->
+
+早期回归集和挑战集的结果见 [AndroidWorld 历史报告](docs/benchmarks/android-world.md)。
 
 ## 授权与安全边界
 

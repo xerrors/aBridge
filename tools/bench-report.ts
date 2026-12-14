@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { format as prettier, resolveConfig } from "prettier";
 import androidRegression from "../docs/benchmarks/android-world-results.json" with { type: "json" };
 import androidChallenge from "../docs/benchmarks/android-world-challenge-results.json" with { type: "json" };
+import androidPi from "../docs/benchmarks/android-world-pi-results.json" with { type: "json" };
 import suite from "./bench/agent-suite.json" with { type: "json" };
 import manifest from "./bench/miniwob-agent-source.json" with { type: "json" };
 import { summarizeAgent, type AgentEpisode } from "./bench/agent-metrics.js";
@@ -268,13 +269,120 @@ for (const report of reports) {
     if (content !== (await readFile(file, "utf8"))) throw Error(`Case report stale: ${report.name}`);
   } else await writeFile(file, content);
 }
-function androidScore(run: typeof androidRegression | typeof androidChallenge) {
+function validateAndroidSummary(run: typeof androidRegression | typeof androidChallenge) {
   const passed = run.episodes.filter((episode) => episode.success).length;
   const total = run.episodes.length;
   if (total === 0 || passed !== run.summary.passed || total !== run.summary.total)
     throw Error("Inconsistent AndroidWorld summary");
-  return `${passed}/${total}（${((100 * passed) / total).toFixed(0)}%）`;
 }
+validateAndroidSummary(androidRegression);
+validateAndroidSummary(androidChallenge);
+
+const piPaperTags = [
+  { key: "data_entry", name: "Data Entry", label: "数据录入" },
+  { key: "screen_reading", name: "Screen Reading", label: "屏幕内容读取" },
+  { key: "search", name: "Search", label: "搜索" },
+  { key: "information_retrieval", name: "Information Retrieval", label: "信息检索" },
+  { key: "data_edit", name: "Data Edit", label: "数据编辑" },
+  { key: "complex_ui_understanding", name: "Complex UI", label: "复杂界面理解" },
+  { key: "repetition", name: "Repetition", label: "重复操作" },
+  { key: "multi_app", name: "Multi App", label: "跨应用操作" },
+  { key: "transcription", name: "Transcription", label: "内容转录" },
+  { key: "requires_setup", name: "Requires Setup", label: "前置环境设置" },
+  { key: "math_counting", name: "Math Counting", label: "计算与计数" },
+  { key: "verification", name: "Verification", label: "结果核验" },
+  { key: "memorization", name: "Memorization", label: "信息记忆" },
+];
+const piKnownTags = new Set([...piPaperTags.map(({ key }) => key), "parameterized", "game_playing"]);
+const piCases = androidPi.cases;
+const piExclusions = Object.keys(androidPi.fixedExclusions).sort();
+const piScored = piCases.filter(({ id }) => !Object.hasOwn(androidPi.fixedExclusions, id));
+if (
+  piCases.length !== 116 ||
+  new Set(piCases.map(({ id }) => id)).size !== piCases.length ||
+  new Set(piCases.map(({ task }) => task)).size !== piCases.length ||
+  piCases.some(
+    ({ id, task, taskType }) =>
+      typeof id !== "string" ||
+      id.trim() === "" ||
+      typeof task !== "string" ||
+      task.trim() === "" ||
+      (taskType !== "TC" && taskType !== "IR"),
+  ) ||
+  piExclusions.join(",") !== "C030,C039" ||
+  piScored.length !== 114
+)
+  throw Error("Inconsistent AndroidWorld Pi coverage");
+
+for (const { id, tags, environmentRecovered, outcome } of piCases) {
+  if (!Array.isArray(tags) || new Set(tags).size !== tags.length || tags.some((tag) => !piKnownTags.has(tag)))
+    throw Error(`Invalid AndroidWorld Pi tags: ${id}`);
+  if (
+    (environmentRecovered === 1 && outcome === "success") ||
+    (environmentRecovered === 0 && outcome === "goal_not_met") ||
+    (environmentRecovered === null && outcome === "budget_exceeded")
+  )
+    continue;
+  throw Error(`Inconsistent AndroidWorld Pi outcome: ${id}`);
+}
+
+function piScore(episodes: typeof piCases) {
+  const passed = episodes.filter(({ environmentRecovered }) => environmentRecovered === 1).length;
+  return {
+    count: `${passed}/${episodes.length}`,
+    rate: `${((100 * passed) / episodes.length).toFixed(2)}%`,
+  };
+}
+const piTotalScore = piScore(piScored);
+const piUnlabeledScored = piScored.filter(
+  ({ tags }) => !piPaperTags.some(({ key }) => tags.includes(key)),
+).length;
+const piTagRows = piPaperTags.map(({ key, name, label }) => {
+  const templates = piCases.filter(({ tags }) => tags.includes(key)).length;
+  const scored = piScored.filter(({ tags }) => tags.includes(key));
+  if (scored.length === 0) throw Error(`No scored AndroidWorld Pi tasks for tag: ${key}`);
+  const score = piScore(scored);
+  return `| ${name} | ${label} | ${templates} | ${score.count} | ${score.rate} |`;
+});
+const androidPiResultsLink = "[逐题数据](docs/benchmarks/android-world-pi-results.json)";
+const androidPiReproduction = {
+  guide: { label: "如何复现", path: "docs/benchmarks/android-world-pi-reproduction.md" },
+  prompt: { label: "中文系统 Prompt", path: "tools/android-world/pi-system-prompt.txt" },
+  caseInputs: { label: "116 题输入", path: "tools/android-world/pi/cases.csv" },
+  runner: { label: "Pi 运行代码", path: "tools/android-world/pi/run.mjs" },
+};
+const androidPiReproductionLinks = Object.values(androidPiReproduction)
+  .map(({ label, path }) => `[${label}](${path})`)
+  .join(" · ");
+const androidPiReport = [
+  "<!-- benchmark:android-world:start -->",
+  "",
+  "AndroidWorld 评估 Agent 在 Android 应用里完成操作和回答问题的能力，例如移动音频文件，或查询 OpenTracks 中本周某类活动的次数。",
+  "",
+  `2026 年 12 月 14 日，历史内部 aBridge 候选版在三台 Android 13 模拟器上使用 Pi 1.9.0 和 DeepSeek V4.1 Flash，覆盖 AndroidWorld 全部 ${piCases.length} 个官方任务模板，每个模板运行 1 个用例。`,
+  "",
+  `首次执行为 **92/114（80.70%）**，环境故障恢复后为 **${piTotalScore.count}（${piTotalScore.rate}）**。官方评分为 1 的用例计为通过。两道已知环境故障题（${piExclusions.join("、")}）事先排除计分，其余用例仅在环境故障时重试。[评测报告（含任务类型统计）](docs/benchmarks/android-world-pi.md) · ${androidPiResultsLink}`,
+  "",
+  androidPiReproductionLinks,
+  "",
+  `下表按论文 Figure 2(c) 的 13 个能力标签排列。每道题可有多个标签，分项不能相加。${piScored.length} 道计分题中，有 ${piUnlabeledScored} 道未标注下表中的任何标签，仍计入总成绩。[AndroidWorld 论文](https://arxiv.org/pdf/2405.14573#page=5)`,
+  "",
+  "| 官方标签 | 中文名称 | 题目数 | 通过 / 计分 | 通过率 |",
+  "| --- | --- | ---: | ---: | ---: |",
+  ...piTagRows,
+  "",
+  "<details>",
+  "<summary>复现步骤</summary>",
+  "",
+  `1. 按[复现指南](${androidPiReproduction.guide.path})安装依赖、构建待测 APK 并准备专用 Android 模拟器。`,
+  "2. 从仓库根目录运行 `python tools/android-world/pi/runner.py verify`，离线校验全部 116 题。",
+  "3. 按指南执行 `prepare`、启动网关，再执行 `run`。在 `prepare` 和 `run` 都加 `--case B010` 可试跑一题，省略该参数则跑全量。试跑和全量运行均调用 DeepSeek API 并产生费用。",
+  "4. 在运行输出目录的 `summary.json` 查看官方评分汇总。",
+  "",
+  "</details>",
+  "",
+  "<!-- benchmark:android-world:end -->",
+].join("\n");
 
 const coverage = [
   "<!-- benchmark:coverage:start -->",
@@ -282,7 +390,7 @@ const coverage = [
   "| 客户端 | 公开 Agent 任务 | 已验证的范围 | 证据 |",
   "| --- | --- | --- | --- |",
   `| **Chrome 扩展** | MiniWoB++ **${total.succeeded}/${total.episodes}** | 实际 Chrome 扩展，${suite.tasks.length} 类网页任务 | [方法](docs/benchmarks/miniwob.md) · [数据](docs/benchmarks/miniwob-v2-results.json) |`,
-  `| **Android 预览** | AndroidWorld 回归 **${androidScore(androidRegression)}**；挑战 **${androidScore(androidChallenge)}** | Android 13 模拟器，覆盖文件管理、笔记和跨应用任务 | [方法](docs/benchmarks/android-world.md) · [回归数据](docs/benchmarks/android-world-results.json) · [挑战数据](docs/benchmarks/android-world-challenge-results.json) |`,
+  `| **Android 历史内部候选版** | AndroidWorld **${piTotalScore.count}（${piTotalScore.rate}）** | 三台 Android 13 模拟器，覆盖 ${piCases.length} 个官方任务模板 | [评测报告](docs/benchmarks/android-world-pi.md) · ${androidPiResultsLink} |`,
   "| **macOS App** | 暂无公开任务分数 | 原生 App 构建、设备连接与执行回归 | [原生验证](tools/README.md) |",
   "| **Windows 客户端预览** | 暂无公开任务分数 | Windows x64 CI 验包，覆盖设备绑定、权限控制、Shell 和文件操作 | [Windows 验证](docs/windows-client.md#验证) |",
   "| **Linux CLI** | 暂无公开任务分数 | amd64 / arm64 CI，真实 Server 联调覆盖 Shell 和文件工具 | [Linux 验证](apps/linux-client/README.md) |",
@@ -294,13 +402,47 @@ const path = resolve(root, "README.md");
 const original = await readFile(path, "utf8");
 const block = /<!-- benchmark:miniwob:start -->[\s\S]*?<!-- benchmark:miniwob:end -->/;
 const coverageBlock = /<!-- benchmark:coverage:start -->[\s\S]*?<!-- benchmark:coverage:end -->/;
-if (!block.test(original) || !coverageBlock.test(original)) throw Error("README benchmark markers missing");
-const updated = await prettier(original.replace(coverageBlock, coverage).replace(block, content), {
-  ...(await resolveConfig(path)),
-  filepath: path,
-});
+const androidPiBlock = /<!-- benchmark:android-world:start -->[\s\S]*?<!-- benchmark:android-world:end -->/;
+if (!block.test(original) || !coverageBlock.test(original) || !androidPiBlock.test(original))
+  throw Error("README benchmark markers missing");
+const updated = await prettier(
+  original.replace(coverageBlock, coverage).replace(block, content).replace(androidPiBlock, androidPiReport),
+  {
+    ...(await resolveConfig(path)),
+    filepath: path,
+  },
+);
 if (values.check) {
   if (updated !== original) throw Error("README benchmark table is stale; run npm run benchmark:report");
+  const { prompt, caseInputs } = Object.fromEntries(
+    await Promise.all(
+      Object.entries(androidPiReproduction).map(async ([key, { path }]) => {
+        const contents = await readFile(resolve(root, path));
+        if (contents.length === 0) throw Error(`Empty AndroidWorld Pi reproduction file: ${path}`);
+        return [key, contents] as const;
+      }),
+    ),
+  );
+  if (
+    createHash("sha256").update(prompt).digest("hex") !==
+    "5d87fd2da65e33b835579977ded652b3244b5e35fcfebcce6c45851b96ac065d"
+  )
+    throw Error("AndroidWorld Pi system prompt differs from the evaluated prompt");
+  if (
+    createHash("sha256").update(caseInputs).digest("hex") !==
+    "af4d51b75944a207ed15ffb5aae999f0f35c8cc8c6a14e9e2254f4e7e68240a1"
+  )
+    throw Error("AndroidWorld Pi inputs differ from the evaluated case manifest");
+  const resultTasks = new Map(piCases.map(({ id, task }) => [id, task]));
+  const [, ...inputRows] = caseInputs.toString("utf8").trimEnd().split("\n");
+  for (const row of inputRows) {
+    // The frozen case manifest starts each row with unquoted id, suite, difficulty and task fields.
+    const [id, , , task] = row.split(",", 4);
+    if (resultTasks.get(id) !== task) throw Error(`AndroidWorld Pi inputs do not match report case: ${id}`);
+    resultTasks.delete(id);
+  }
+  if (resultTasks.size !== 0)
+    throw Error("AndroidWorld Pi report has cases missing from the frozen input manifest");
   const digest = createHash("sha256");
   for (const name of ["miniwob-v2-baseline.json", "miniwob-v2-results.json", "miniwob-v2-extra.json"])
     digest.update(await readFile(resolve(root, "docs/benchmarks", name)));
@@ -308,7 +450,7 @@ if (values.check) {
   if (!chart.includes(`abridge-input-sha256:${digest.digest("hex")}`))
     throw Error("Benchmark chart is stale; run tools/bench-plot.py after formatting the result snapshots");
   console.log(
-    `Verified README against ${snapshot.episodes.length} Chrome and ${androidRegression.episodes.length + androidChallenge.episodes.length} Android real-agent episodes`,
+    `Verified README against ${snapshot.episodes.length} Chrome, ${piCases.length} AndroidWorld Pi, and ${androidRegression.episodes.length + androidChallenge.episodes.length} historical Android episodes`,
   );
 } else {
   for (const name of ["miniwob-v2-baseline.json", "miniwob-v2-results.json", "miniwob-v2-extra.json"]) {
