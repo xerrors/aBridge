@@ -18,6 +18,8 @@ import {
   deviceRenameSchema,
   browserHelloSchema,
   deviceAuthorizationRequestSchema,
+  remoteBrowserAuthorizationSchema,
+  remoteBrowserPollSchema,
   deviceAuthorizationDecisionSchema,
   deviceAuthorizationTokenRequestSchema,
   deviceAuthorizationCancelSchema,
@@ -499,6 +501,20 @@ export async function createServer(config: ServerConfig) {
       deviceAuthorizationRequestSchema.parse(request.body),
       request.headers.origin,
       sameOrigin(request),
+    );
+  });
+  app.post("/api/device-authorizations/remote", async (request) => {
+    rateLimit(request, "device-authorization-start", 30);
+    return authorizations.startRemote(
+      remoteBrowserAuthorizationSchema.parse(request.body),
+      sameOrigin(request),
+    );
+  });
+  app.post("/api/device-authorizations/:id/poll", async (request) => {
+    rateLimit(request, "device-authorization-poll", 120);
+    const { code_verifier } = deviceAuthorizationCancelSchema.parse(request.body);
+    return remoteBrowserPollSchema.parse(
+      authorizations.poll((request.params as { id: string }).id, code_verifier),
     );
   });
   app.get("/api/device-authorizations/:id", async (request) =>

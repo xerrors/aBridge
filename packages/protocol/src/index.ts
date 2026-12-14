@@ -168,14 +168,20 @@ export const BROWSER_AUTH_CALLBACK_PATH = "/abridge-authorize";
 const authorizationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{32,128}$/);
 const authorizationVerifierSchema = z.string().regex(/^[A-Za-z0-9_-]{43,128}$/);
 const authorizationRedirectSchema = z.string().max(2048).url();
-export const deviceAuthorizationRequestSchema = z
+const authorizationClientSchema = z
   .object({
-    kind: deviceKindSchema,
     name: z.string().trim().min(1).max(80),
-    capabilities: policyCapabilities.min(1),
-    redirect_uri: authorizationRedirectSchema,
     code_challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     code_challenge_method: z.literal("S256"),
+  })
+  .strict();
+export const remoteBrowserAuthorizationSchema = authorizationClientSchema;
+export type RemoteBrowserAuthorization = z.infer<typeof remoteBrowserAuthorizationSchema>;
+export const deviceAuthorizationRequestSchema = authorizationClientSchema
+  .extend({
+    kind: deviceKindSchema,
+    capabilities: policyCapabilities.min(1),
+    redirect_uri: authorizationRedirectSchema,
     state: z.string().regex(/^[A-Za-z0-9_-]{16,256}$/),
   })
   .strict()
@@ -199,13 +205,17 @@ export const deviceAuthorizationViewSchema = z
     capabilities: policyCapabilities.min(1),
     expires_at: z.number(),
     status: z.enum(["pending", "approved", "denied", "consumed", "cancelled"]),
+    remote: z
+      .object({ agent_connections: z.array(z.string()) })
+      .strict()
+      .optional(),
   })
   .strict();
 export const deviceAuthorizationDecisionSchema = z
   .object({ approve: z.boolean(), expected_user_id: z.string().min(1).max(100) })
   .strict();
 export const deviceAuthorizationDecisionResultSchema = z
-  .object({ redirect_url: authorizationRedirectSchema })
+  .object({ redirect_url: authorizationRedirectSchema.nullable() })
   .strict();
 export const deviceAuthorizationTokenRequestSchema = z
   .object({
@@ -226,6 +236,14 @@ export const deviceAuthorizationTokenSchema = z
     capabilities: policyCapabilities.min(1),
   })
   .strict();
+export const remoteBrowserPollSchema = z.union([
+  z.object({ status: z.enum(["pending_approval", "denied", "cancelled"]) }).strict(),
+  deviceAuthorizationTokenSchema.extend({
+    status: z.literal("approved"),
+    kind: z.literal("browser"),
+    capabilities: z.tuple([z.literal("browser")]),
+  }),
+]);
 /** Normalize an explicitly selected Server; plaintext consent is bound to its exact origin. */
 export function normalizeDeviceServer(value: string, confirmedHttpOrigin?: string): string {
   let url: URL;

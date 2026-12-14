@@ -125,6 +125,10 @@ export function DeviceAuthorization({ requestId }: { requestId: string }) {
         deviceAuthorizationDecisionResultSchema,
         { approve, expected_user_id: user.id },
       );
+      if (result.redirect_url === null) {
+        setRequest({ ...request, status: approve ? "approved" : "denied" });
+        return;
+      }
       const target = authorizationCallbackUrl(result.redirect_url, request.kind);
       setApproved(approve);
       setCallback(target);
@@ -231,12 +235,24 @@ export function DeviceAuthorization({ requestId }: { requestId: string }) {
                       ? "这次授权已拒绝。"
                       : request.status === "cancelled"
                         ? "这次授权已取消。"
-                        : "这次授权已处理，请回到客户端查看结果。"}
+                        : request.remote && request.status === "approved"
+                          ? "已批准。请在原服务器继续连接，完成绑定。"
+                          : "这次授权已处理，请回到客户端查看结果。"}
                   </p>
                 ) : (
                   <>
                     <p class="muted small authorization-note">
-                      确认后将此设备绑定到当前账户。Agent 的设备访问权限仍按现有设置生效。
+                      {request.remote ? (
+                        <>
+                          请确认这是你发起的 Linux 浏览器绑定。批准后，发起申请的服务器可以领取设备凭据。
+                          {request.remote.agent_connections.length
+                            ? `以下 Agent 连接可访问新浏览器：${request.remote.agent_connections.join("、")}。`
+                            : "现有 Agent 连接均无权访问新浏览器。"}
+                          仅获准访问指定设备的连接不会增加权限。
+                        </>
+                      ) : (
+                        "确认后将此设备绑定到当前账户。Agent 的设备访问权限仍按现有设置生效。"
+                      )}
                     </p>
                     <div class="authorization-actions">
                       <button disabled={busy} onClick={() => void decide(false)}>
