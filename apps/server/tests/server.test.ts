@@ -304,7 +304,9 @@ test("real MCP + WebSocket: all 23 tools, direct shell result, idempotency, yiel
       body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
     });
     const listed = (await list.json()) as {
-      result: { tools: { name: string; inputSchema: { properties?: Record<string, unknown> } }[] };
+      result: {
+        tools: { name: string; description: string; inputSchema: { properties?: Record<string, unknown> } }[];
+      };
     };
     assert.equal(listed.result.tools.length, 23);
     const toolNames = listed.result.tools.map((tool) => tool.name);
@@ -313,6 +315,15 @@ test("real MCP + WebSocket: all 23 tools, direct shell result, idempotency, yiel
     assert.ok(toolNames.includes("operation_cancel"));
     assert.ok(!toolNames.includes("command_status"));
     assert.ok(!toolNames.includes("command_cancel"));
+    const observe = listed.result.tools.find(({ name }) => name === "computer_observe");
+    assert.ok(observe);
+    assert.match(observe.description, /On Android.*action_owner_ref.*pixel_actions/);
+    assert.match(observe.description, /On macOS/);
+    const act = listed.result.tools.find(({ name }) => name === "computer_act");
+    assert.ok(act);
+    assert.match(act.description, /result\.effect.*changed.*no_change_observed.*unknown/);
+    assert.match(act.description, /verify the outcome before repeating a write/i);
+    assert.match(act.description, /On Windows.*text_delivery/);
     for (const [name, defaultWaitSeconds] of [
       ["browser_exec", 15],
       ["command_execute", 15],
@@ -455,8 +466,34 @@ test("real MCP marks failed device receipts as tool errors without rejecting exe
         overrides: [],
       });
     const observationError = { code: "observation_failed", message: "Action completed; refresh observation" };
+    const effect = {
+      status: "changed",
+      changes: [
+        { property: "checked", before: false, after: true },
+        { property: "selected", before: true, after: false },
+        { property: "package", before: "org.example.launcher", after: "org.example.app" },
+        { property: "window", before: 1, after: 2 },
+        { property: "text" },
+      ],
+    };
+    const effects: Record<string, unknown> = {
+      "obs_Cd34_-xy": effect,
+      "obs_Gh78_-xy": { status: "changed", changes: [{ property: "text", before: "fixture private text" }] },
+      "obs_Ij90_-xy": { status: "invented", changes: [] },
+      "obs_Kl12_-xy": { status: "changed", changes: [{ property: "unexpected", before: 1, after: 2 }] },
+      "obs_Mn34_-xy": { status: "changed", changes: [{ property: "checked", before: 1, after: 2 }] },
+    };
     const { socket } = await connect(f, device.key, "computer", (frame, socket) => {
       const status = frame.tool === "computer_act" ? "executed" : (frame.arguments as JsonObject).path;
+      const args = frame.arguments as JsonObject;
+      const result =
+        typeof args.observation_id === "string" && Object.hasOwn(effects, args.observation_id)
+          ? {
+              executed: true,
+              observation: { observation_id: "obs_Ef56_-xy" },
+              effect: effects[args.observation_id],
+            }
+          : { executed: true, observation_error: observationError };
       socket.send(
         JSON.stringify({
           type: "result",
@@ -464,7 +501,7 @@ test("real MCP marks failed device receipts as tool errors without rejecting exe
           operation_id: frame.operation_id,
           status,
           ...(status === "executed"
-            ? { result: { executed: true, observation_error: observationError } }
+            ? { result }
             : status === "cancelled"
               ? {}
               : { error: { code: "fixture_" + status, message: "Synthetic device failure" } }),
@@ -503,6 +540,27 @@ test("real MCP marks failed device receipts as tool errors without rejecting exe
     assert.equal(action.value.status, "executed");
     assert.equal(action.isError, undefined);
     assert.deepEqual(action.value.result.observation_error, observationError);
+    assert.equal("effect" in action.value.result, false);
+    const observedAction = await rpc(f.url, agentConnection.key, "computer_act", {
+      session_id: opened.value.id,
+      observation_id: "obs_Cd34_-xy",
+      action: { type: "key", key: "Enter" },
+    });
+    assert.equal(observedAction.value.status, "executed");
+    assert.equal(observedAction.isError, undefined);
+    assert.deepEqual(observedAction.value.result.effect, effect);
+    assert.equal(observedAction.value.result.observation.observation_id, "obs_Ef56_-xy");
+    for (const observation_id of Object.keys(effects).slice(1)) {
+      const receipt = await rpc(f.url, agentConnection.key, "computer_act", {
+        session_id: opened.value.id,
+        observation_id,
+        action: { type: "key", key: "Enter" },
+      });
+      assert.equal(receipt.value.status, "executed");
+      assert.equal(receipt.isError, undefined);
+      assert.equal("effect" in receipt.value.result, false);
+      assert.equal(receipt.value.result.observation.observation_id, "obs_Ef56_-xy");
+    }
     socket.close();
   } finally {
     await f.dispose();
@@ -1180,6 +1238,66 @@ test("desktop MCP response puts action context before the element list", () => {
   const first = failure.content[0]!;
   assert.equal(first.type, "text");
   assert.ok(first.text.split('"elements"')[0]!.includes('"hint"'));
+});
+
+test("Android MCP observation surfaces current action limits before the elements", () => {
+  const observation = {
+    observation_id: "obs_Fixture1",
+    platform: "android",
+    elements: [{ element_ref: "e3", text: "示例 😀\nTitle" }],
+    supported_actions: ["click", "key", "set_progress"],
+    supported_keys: ["back", "home"],
+    focus_status: "confirmed",
+    pixel_actions: true,
+    elements_truncated: true,
+    geometry: { width: 300, height: 600 },
+    mime_type: "image/jpeg",
+  };
+  const image = { type: "image", mimeType: "image/jpeg", data: "aGk=" };
+  const captured = { ...observation, image_base64: image.data };
+  const refused = {
+    status: "refused",
+    error: {
+      code: "stale_observation",
+      message: "Observe the screen again before acting",
+      recovery: { action: "observe_again" },
+    },
+  };
+  const variants = [
+    [
+      { status: "executed", result: captured },
+      { status: "executed", result: observation },
+    ],
+    [
+      {
+        status: "executed",
+        result: { executed: true, delivery: "accessibility_action", observation: captured },
+      },
+      { status: "executed", result: { executed: true, delivery: "accessibility_action", observation } },
+    ],
+    [
+      { ...refused, result: { observation: captured } },
+      { ...refused, result: { observation } },
+    ],
+  ];
+  for (const [receipt, expected] of variants) {
+    const [text, screenshot] = contentResponse(receipt, true).content;
+    assert.equal(text?.type, "text");
+    assert.deepEqual(screenshot, image);
+    assert.deepEqual(JSON.parse(text.text), expected);
+    const prefix = text.text.split('"elements"')[0]!;
+    for (const key of [
+      "observation_id",
+      "platform",
+      "supported_actions",
+      "supported_keys",
+      "focus_status",
+      "pixel_actions",
+      "geometry",
+      "elements_truncated",
+    ])
+      assert.ok(prefix.includes(`"${key}"`), key);
+  }
 });
 
 test("bounded transport terminates a non-draining socket", async () => {

@@ -13,7 +13,10 @@ import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 
-internal class Refusal(val code: String, message: String) : Exception(message)
+internal class Refusal(
+    val code: String, message: String, val result: JSONObject? = null, val observationReason: ObservationRefusal? = null,
+    val collectionRowRecovery: CollectionRowRecovery? = null,
+) : Exception(message)
 
 internal class WorkspaceFiles(private val context: Context) {
     private val resolver = context.contentResolver

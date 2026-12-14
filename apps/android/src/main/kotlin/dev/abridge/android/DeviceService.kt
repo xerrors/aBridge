@@ -50,7 +50,8 @@ class DeviceService : AccessibilityService() {
     private val fileExecutor = Executors.newSingleThreadExecutor()
     private val prefs by lazy { devicePreferences }
     private val contract by lazy { DeviceContract(this) }
-    private val screen by lazy { ScreenInput(this, contract.limits.getInt("imageBytes")) }
+    private val markStability = ScreenshotMarkStability()
+    private val screen by lazy { ScreenInput(this, contract.limits.getInt("imageBytes"), markStability) }
     private val files by lazy { WorkspaceFiles(this) }
     private val journal by lazy { getSharedPreferences("operations", Context.MODE_PRIVATE) }
     private val standby by lazy { Standby(this) }
@@ -111,10 +112,14 @@ class DeviceService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            screen.invalidate()
-            updateInteraction()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                markStability.screenChanged(SystemClock.elapsedRealtime())
+                screen.windowChanged()
+                updateInteraction()
+            }
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> markStability.screenChanged(SystemClock.elapsedRealtime())
         }
     }
     override fun onInterrupt() { stopWork() }
@@ -361,7 +366,9 @@ class DeviceService : AccessibilityService() {
     private fun receipt(id: String, status: String, result: JSONObject = JSONObject(), error: Refusal? = null) {
         val payload = JSONObject().put("type", "result").put("connection_epoch", epoch)
             .put("operation_id", id).put("status", status).put("result", result)
-        if (error != null) payload.put("error", JSONObject().put("code", error.code).put("message", error.message))
+        if (error != null) payload.put("error", JSONObject().put("code", error.code).put("message", error.message)
+            .put("observation_reason", error.observationReason?.wire)
+            .put("recovery", error.collectionRowRecovery?.let { JSONObject().put("action", it.wire) }))
         send(payload)
     }
 
@@ -407,6 +414,7 @@ class DeviceService : AccessibilityService() {
             var status = "executed"
             var result = JSONObject()
             var failure: Refusal? = null
+            var deliveredForVerification: String? = null
             try {
                 result = withTimeout(25000) {
                     val execution = coroutineContext
@@ -421,17 +429,25 @@ class DeviceService : AccessibilityService() {
                     check()
                     when (tool) {
                         "computer_observe" -> screen.observe(session, args, check)
-                        "computer_act" -> screen.act(session, args, check)
+                        "computer_act" -> screen.act(session, args, check) { deliveredForVerification = it }
                         else -> fileOperation(tool, args, check)
                     }
                 }
             } catch (e: Refusal) {
                 status = "refused"
                 failure = e
-            } catch (_: Exception) {
-                status = "outcome_unknown"
-                failure = Refusal("outcome_unknown", "Android could not confirm the result. Do not replay this operation")
+                e.result?.let { result = it }
+            } catch (e: Exception) {
                 screen.closeSession(session)
+                val delivery = deliveredForVerification
+                if (delivery != null) {
+                    val verificationStatus = if (e is CancellationException) "interrupted" else "unavailable"
+                    result = JSONObject().put("executed", true).put("delivery", delivery)
+                        .put("verification", JSONObject().put("matched", false).put("status", verificationStatus))
+                } else {
+                    status = "outcome_unknown"
+                    failure = Refusal("outcome_unknown", "Android could not confirm the result. Do not replay this operation")
+                }
             } finally {
                 running = null
                 if (socket != null && connection === socket && epoch > 0) receipt(id, status, result, failure)
