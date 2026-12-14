@@ -2,7 +2,6 @@
 import { ref } from "vue";
 import { withBase } from "vitepress";
 import RuntimeSection from "./RuntimeSection.vue";
-import BenchmarkSection from "./BenchmarkSection.vue";
 import { ChevronRight } from "@lucide/vue";
 import BridgeFigure from "./BridgeFigure.vue";
 import chrome from "../../assets/brand/platforms/chrome.svg";
@@ -135,7 +134,6 @@ const selected = ref(clients[0]);
         </div>
       </div>
     </section>
-    <BenchmarkSection />
     <footer class="brand-footer">
       <img :src="wordmark" alt="aBridge" /><a href="https://github.com/xerrors/aBridge/blob/main/LICENSE"
         >Apache License 2.0</a
