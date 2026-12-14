@@ -289,7 +289,10 @@ def _read_status(page, home: Path) -> dict:
         current["revision"] = binding["revision"]
     elif not _replaces_revoked(binding, current):
         _check_binding(binding, current)
-    return _snapshot(current, True, state.get("connected") is True, state.get("active") is True)
+    return {
+        **_snapshot(current, True, state.get("connected") is True, state.get("active") is True),
+        "paused": state.get("paused") is True,
+    }
 
 
 def describe(home: Path, context=None) -> dict:

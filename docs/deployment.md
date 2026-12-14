@@ -322,7 +322,7 @@ state = bridge.activate(context, home, handoff)
 state = bridge.status(context, home)
 ```
 
-宿主负责 Profile 锁、窗口和进程。启动前准备扩展，激活与查询使用同一个持久上下文。可信来源由宿主配置。远端 HTTP 须在准备时显式传入 `allow_http=True`，交接中也须确认该来源。来源、设备或版本冲突会抛出 `BindingConflict`，预期绑定缺失会抛出 `BindingMissing`。网络、超时和浏览器错误由宿主处理。适配组件不会关闭或重启浏览器。查询不登记设备、不续租。
+宿主负责 Profile 锁、窗口和进程。启动前准备扩展，激活与查询使用同一个持久上下文。可信来源由宿主配置。远端 HTTP 须在准备时显式传入 `allow_http=True`，交接中也须确认该来源。来源、设备或版本冲突会抛出 `BindingConflict`，预期绑定缺失会抛出 `BindingMissing`。网络、超时和浏览器错误由宿主处理。适配组件不会关闭或重启浏览器。查询不登记设备、不续租。绑定稳定时，`connected` 表示扩展在线，`active` 表示存在有效控制会话，`paused` 表示用户暂停了访问。重连使用原 Profile 和原登记，不解除暂停。
 
 ### 可选平台托管浏览器
 

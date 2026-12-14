@@ -41,7 +41,7 @@ with TemporaryDirectory() as directory, sync_playwright() as playwright:
             raise AssertionError("missing registration not reported")
         state = bridge.activate(context, home, handoff)
         assert state["device_id"] == handoff["device_id"] and state["connected"]
-        assert not state["active"]
+        assert not state["active"] and not state["paused"]
         try:
             bridge.activate(context, home, {**handoff, "device_id": "different-device"})
         except bridge.BindingConflict:
@@ -50,5 +50,14 @@ with TemporaryDirectory() as directory, sync_playwright() as playwright:
             raise AssertionError("conflicting handoff accepted")
         assert bridge.status(context, home) == state
         assert context.pages == [page] and page.evaluate("document.visibilityState") == "visible"
+        popup = context.new_page()
+        popup.goto(bridge.connection_url().replace("connection.html", "popup.html"))
+        popup.locator("#pause").click(timeout=4000)
+        popup.get_by_text("恢复访问", exact=True).wait_for(timeout=4000)
+        popup.close()
+        reconnect = {k: v for k, v in handoff.items() if k != "bootstrap_token"}
+        assert bridge.activate(context, home, reconnect)["paused"]
+        assert bridge.status(context, home)["paused"]
+        assert page.title() == "Host window"
     finally:
         context.close()
