@@ -959,6 +959,7 @@ export class BrowserBridge {
           );
           const elements = (array.result || []).filter((p) => /^\d+$/.test(p.name) && p.value?.objectId);
           if (elements.length > 16) pointerLimited = true;
+          const icons: SemanticCandidate[] = [];
           for (const property of elements.slice(0, 16)) {
             const objectId = property.value!.objectId!;
             const details = await this.tabs.command(
@@ -977,10 +978,17 @@ export class BrowserBridge {
             );
             if (!node?.backendNodeId || seenNodes.has(node.backendNodeId)) continue;
             seenNodes.add(node.backendNodeId);
-            semanticPage.candidates.push({
+            icons.push({
               backendNodeId: node.backendNodeId,
               item: { element_ref: "", role: "visualtarget", name: target.name, bounds: target.bounds },
             });
+          }
+          // Include visible icons before long text lists consume the snapshot budget.
+          // Merge once before filtering and pagination so offsets stay stable.
+          if (icons.length) {
+            const items = semanticPage.candidates;
+            const text = items.findIndex(({ item }) => item.role === "statictext");
+            items.splice(text < 0 ? items.length : text, 0, ...icons);
           }
         }
       }

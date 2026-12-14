@@ -3246,6 +3246,20 @@ test("neutral visual targets keep original DOM identity and reject malformed geo
   await f.request("open", "s1", { url: "https://example.com/" });
   const send = f.chrome.debugger.sendCommand;
   f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree") {
+      const { nodes } = await send(target, method, params);
+      // Enough text to fill the snapshot before the fallback icons would be appended.
+      return {
+        nodes: [
+          ...nodes,
+          ...Array.from({ length: 300 }, (_, i) => ({
+            backendDOMNodeId: 200 + i,
+            role: { value: "StaticText" },
+            name: { value: `Row ${i}` },
+          })),
+        ],
+      };
+    }
     if (method === "Runtime.evaluate" && params.expression.includes("capturePointerTargets"))
       return { result: { objectId: "pointer-root" } };
     if (method === "Runtime.getProperties")
