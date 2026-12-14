@@ -1,0 +1,971 @@
+{
+  "fixedExclusions": {
+    "C030": "official_grader_error",
+    "C039": "official_teardown_error"
+  },
+  "cases": [
+    {
+      "id": "B001",
+      "taskType": "TC",
+      "task": "SimpleSmsSend",
+      "tags": ["parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B002",
+      "taskType": "TC",
+      "task": "SimpleSmsReplyMostRecent",
+      "tags": ["parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B003",
+      "taskType": "TC",
+      "task": "CameraTakePhoto",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B004",
+      "taskType": "TC",
+      "task": "MarkorDeleteNote",
+      "tags": ["data_edit", "requires_setup", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B005",
+      "taskType": "TC",
+      "task": "FilesMoveFile",
+      "tags": ["search", "screen_reading", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B006",
+      "taskType": "TC",
+      "task": "SimpleCalendarDeleteOneEvent",
+      "tags": ["data_edit", "complex_ui_understanding", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B007",
+      "taskType": "IR",
+      "task": "SportsTrackerActivitiesCountForWeek",
+      "tags": ["search", "requires_setup", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B008",
+      "taskType": "IR",
+      "task": "NotesRecipeIngredientCount",
+      "tags": ["search", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B009",
+      "taskType": "IR",
+      "task": "SportsTrackerActivityDuration",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B010",
+      "taskType": "TC",
+      "task": "SystemBluetoothTurnOff",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B011",
+      "taskType": "TC",
+      "task": "AudioRecorderRecordAudio",
+      "tags": ["requires_setup"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B012",
+      "taskType": "TC",
+      "task": "SimpleSmsSendClipboardContent",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B013",
+      "taskType": "TC",
+      "task": "SystemBluetoothTurnOn",
+      "tags": ["screen_reading"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B015",
+      "taskType": "IR",
+      "task": "SportsTrackerLongestDistanceActivity",
+      "tags": ["parameterized", "screen_reading", "information_retrieval", "math_counting"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B016",
+      "taskType": "TC",
+      "task": "MarkorEditNote",
+      "tags": ["data_edit", "transcription", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B017",
+      "taskType": "TC",
+      "task": "MarkorAddNoteHeader",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B019",
+      "taskType": "TC",
+      "task": "RetroPlayingQueue",
+      "tags": ["parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B020",
+      "taskType": "TC",
+      "task": "SimpleCalendarDeleteEvents",
+      "tags": ["parameterized", "data_edit"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B021",
+      "taskType": "TC",
+      "task": "SimpleCalendarAddOneEventTomorrow",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B022",
+      "taskType": "TC",
+      "task": "MarkorCreateFolder",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B023",
+      "taskType": "TC",
+      "task": "MarkorChangeNoteContent",
+      "tags": ["data_entry", "requires_setup", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B024",
+      "taskType": "IR",
+      "task": "SimpleCalendarAnyEventsOnDate",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B025",
+      "taskType": "TC",
+      "task": "MarkorDeleteNewestNote",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B026",
+      "taskType": "TC",
+      "task": "SystemBrightnessMin",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B027",
+      "taskType": "IR",
+      "task": "SimpleCalendarEventOnDateAtTime",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B029",
+      "taskType": "IR",
+      "task": "SimpleCalendarEventsInTimeRange",
+      "tags": [
+        "complex_ui_understanding",
+        "screen_reading",
+        "search",
+        "transcription",
+        "information_retrieval",
+        "parameterized"
+      ],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B030",
+      "taskType": "IR",
+      "task": "TasksCompletedTasksForDate",
+      "tags": ["information_retrieval", "search", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B031",
+      "taskType": "IR",
+      "task": "SimpleCalendarLocationOfEvent",
+      "tags": ["search", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B033",
+      "taskType": "TC",
+      "task": "ExpenseDeleteSingle",
+      "tags": ["screen_reading", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B034",
+      "taskType": "TC",
+      "task": "SimpleCalendarAddRepeatingEvent",
+      "tags": ["data_entry", "complex_ui_understanding", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B035",
+      "taskType": "TC",
+      "task": "SystemBluetoothTurnOnVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B036",
+      "taskType": "TC",
+      "task": "ContactsNewContactDraft",
+      "tags": ["screen_reading", "data_entry"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B037",
+      "taskType": "TC",
+      "task": "SystemBrightnessMax",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B038",
+      "taskType": "TC",
+      "task": "SystemWifiTurnOff",
+      "tags": ["screen_reading"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B039",
+      "taskType": "IR",
+      "task": "SimpleCalendarEventsOnDate",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B040",
+      "taskType": "TC",
+      "task": "MarkorDeleteAllNotes",
+      "tags": ["data_edit", "repetition", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B041",
+      "taskType": "IR",
+      "task": "NotesIsTodo",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B042",
+      "taskType": "TC",
+      "task": "SystemBrightnessMinVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B044",
+      "taskType": "TC",
+      "task": "SystemBrightnessMaxVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B046",
+      "taskType": "TC",
+      "task": "RecipeDeleteDuplicateRecipes",
+      "tags": ["search", "data_edit", "screen_reading", "repetition", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B047",
+      "taskType": "TC",
+      "task": "MarkorCreateNote",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B048",
+      "taskType": "TC",
+      "task": "BrowserMaze",
+      "tags": ["game_playing", "multi_app", "complex_ui_understanding", "memorization", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B049",
+      "taskType": "TC",
+      "task": "FilesDeleteFile",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B050",
+      "taskType": "TC",
+      "task": "RecipeDeleteSingleRecipe",
+      "tags": ["data_edit", "search", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B052",
+      "taskType": "TC",
+      "task": "SystemWifiTurnOffVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B053",
+      "taskType": "TC",
+      "task": "SimpleDrawProCreateDrawing",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B054",
+      "taskType": "TC",
+      "task": "AudioRecorderRecordAudioWithFileName",
+      "tags": ["data_entry", "complex_ui_understanding", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B055",
+      "taskType": "TC",
+      "task": "ContactsAddContact",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B056",
+      "taskType": "TC",
+      "task": "RecipeDeleteSingleWithRecipeWithNoise",
+      "tags": ["search", "screen_reading", "data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B057",
+      "taskType": "TC",
+      "task": "MarkorCreateNoteFromClipboard",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B059",
+      "taskType": "TC",
+      "task": "SimpleSmsReply",
+      "tags": ["search", "data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B060",
+      "taskType": "TC",
+      "task": "BrowserDraw",
+      "tags": ["game_playing", "parameterized"],
+      "environmentRecovered": null,
+      "outcome": "budget_exceeded"
+    },
+    {
+      "id": "B061",
+      "taskType": "TC",
+      "task": "SystemBluetoothTurnOffVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B062",
+      "taskType": "TC",
+      "task": "SystemWifiTurnOnVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B064",
+      "taskType": "TC",
+      "task": "RecipeAddSingleRecipe",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B065",
+      "taskType": "TC",
+      "task": "ClockTimerEntry",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B066",
+      "taskType": "TC",
+      "task": "ExpenseAddSingle",
+      "tags": ["parameterized", "data_entry", "search"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B070",
+      "taskType": "TC",
+      "task": "SimpleCalendarAddOneEventRelativeDay",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B071",
+      "taskType": "TC",
+      "task": "RecipeDeleteMultipleRecipes",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B072",
+      "taskType": "TC",
+      "task": "TurnOnWifiAndOpenApp",
+      "tags": ["parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B073",
+      "taskType": "TC",
+      "task": "OpenAppTaskEval",
+      "tags": ["parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B074",
+      "taskType": "TC",
+      "task": "ClockStopWatchRunning",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B075",
+      "taskType": "IR",
+      "task": "SimpleCalendarNextEvent",
+      "tags": ["complex_ui_understanding", "screen_reading", "information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B076",
+      "taskType": "IR",
+      "task": "NotesMeetingAttendeeCount",
+      "tags": ["search", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B078",
+      "taskType": "IR",
+      "task": "TasksDueOnDate",
+      "tags": ["search", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B084",
+      "taskType": "TC",
+      "task": "ExpenseDeleteMultiple",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B086",
+      "taskType": "TC",
+      "task": "SystemCopyToClipboard",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B088",
+      "taskType": "TC",
+      "task": "SystemWifiTurnOn",
+      "tags": ["screen_reading"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B090",
+      "taskType": "TC",
+      "task": "ClockStopWatchPausedVerify",
+      "tags": ["verification"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B091",
+      "taskType": "IR",
+      "task": "TasksIncompleteTasksOnDate",
+      "tags": ["parameterized", "screen_reading", "information_retrieval"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "B096",
+      "taskType": "TC",
+      "task": "CameraTakeVideo",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B099",
+      "taskType": "IR",
+      "task": "SimpleCalendarEventsInNextWeek",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "B100",
+      "taskType": "IR",
+      "task": "SimpleCalendarFirstEventAfterStartTime",
+      "tags": ["parameterized", "screen_reading"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "C001",
+      "taskType": "IR",
+      "task": "SportsTrackerTotalDistanceForCategoryOverInterval",
+      "tags": ["search", "parameterized", "math_counting"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "C002",
+      "taskType": "TC",
+      "task": "SimpleCalendarAddOneEvent",
+      "tags": ["data_entry", "complex_ui_understanding", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C003",
+      "taskType": "TC",
+      "task": "RetroPlaylistDuration",
+      "tags": ["math_counting", "complex_ui_understanding", "repetition", "parameterized"],
+      "environmentRecovered": null,
+      "outcome": "budget_exceeded"
+    },
+    {
+      "id": "C004",
+      "taskType": "TC",
+      "task": "SimpleSmsSendReceivedAddress",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C005",
+      "taskType": "TC",
+      "task": "RecipeAddMultipleRecipesFromMarkor2",
+      "tags": [
+        "parameterized",
+        "screen_reading",
+        "complex_ui_understanding",
+        "repetition",
+        "multi_app",
+        "data_entry",
+        "information_retrieval"
+      ],
+      "environmentRecovered": null,
+      "outcome": "budget_exceeded"
+    },
+    {
+      "id": "C006",
+      "taskType": "IR",
+      "task": "TasksHighPriorityTasksDueOnDate",
+      "tags": ["information_retrieval", "screen_reading", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C007",
+      "taskType": "TC",
+      "task": "RecipeAddMultipleRecipes",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C008",
+      "taskType": "TC",
+      "task": "RecipeDeleteDuplicateRecipes2",
+      "tags": ["repetition", "data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C010",
+      "taskType": "IR",
+      "task": "SportsTrackerTotalDurationForCategoryThisWeek",
+      "tags": ["math_counting", "search", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C011",
+      "taskType": "TC",
+      "task": "VlcCreateTwoPlaylists",
+      "tags": ["data_entry", "requires_setup", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C012",
+      "taskType": "TC",
+      "task": "RecipeAddMultipleRecipesFromImage",
+      "tags": ["transcription", "screen_reading", "data_entry", "complex_ui_understanding", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C014",
+      "taskType": "TC",
+      "task": "ExpenseDeleteDuplicates2",
+      "tags": ["data_edit", "requires_setup", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C017",
+      "taskType": "TC",
+      "task": "RecipeDeleteMultipleRecipesWithConstraint",
+      "tags": ["screen_reading", "repetition", "parameterized"],
+      "environmentRecovered": null,
+      "outcome": "budget_exceeded"
+    },
+    {
+      "id": "C018",
+      "taskType": "TC",
+      "task": "MarkorTranscribeReceipt",
+      "tags": ["transcription", "data_entry", "multi_app", "screen_reading", "memorization", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C020",
+      "taskType": "TC",
+      "task": "OsmAndTrack",
+      "tags": ["complex_ui_understanding", "search", "data_entry", "repetition", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C022",
+      "taskType": "TC",
+      "task": "MarkorMergeNotes",
+      "tags": ["data_edit", "data_entry", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "C023",
+      "taskType": "TC",
+      "task": "MarkorTranscribeVideo",
+      "tags": [
+        "multi_app",
+        "transcription",
+        "requires_setup",
+        "memorization",
+        "screen_reading",
+        "parameterized"
+      ],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C024",
+      "taskType": "TC",
+      "task": "ExpenseDeleteMultiple2",
+      "tags": ["screen_reading", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C025",
+      "taskType": "TC",
+      "task": "SimpleCalendarDeleteEventsOnRelativeDay",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C026",
+      "taskType": "TC",
+      "task": "VlcCreatePlaylist",
+      "tags": ["data_edit", "repetition", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C028",
+      "taskType": "TC",
+      "task": "ExpenseAddMultiple",
+      "tags": ["data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C029",
+      "taskType": "IR",
+      "task": "SportsTrackerActivitiesOnDate",
+      "tags": [
+        "search",
+        "complex_ui_understanding",
+        "screen_reading",
+        "information_retrieval",
+        "transcription",
+        "parameterized"
+      ],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C030",
+      "taskType": "TC",
+      "task": "SimpleSmsResend",
+      "tags": ["parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C031",
+      "taskType": "IR",
+      "task": "NotesTodoItemCount",
+      "tags": ["information_retrieval", "math_counting", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C032",
+      "taskType": "TC",
+      "task": "SaveCopyOfReceiptTaskEval",
+      "tags": ["parameterized", "complex_ui_understanding"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C033",
+      "taskType": "TC",
+      "task": "MarkorMoveNote",
+      "tags": ["parameterized", "complex_ui_understanding"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C034",
+      "taskType": "TC",
+      "task": "ExpenseDeleteDuplicates",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C037",
+      "taskType": "TC",
+      "task": "MarkorCreateNoteAndSms",
+      "tags": ["multi_app", "data_entry", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C039",
+      "taskType": "TC",
+      "task": "OsmAndMarker",
+      "tags": ["complex_ui_understanding", "search", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "C041",
+      "taskType": "TC",
+      "task": "OsmAndFavorite",
+      "tags": ["search", "complex_ui_understanding", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C042",
+      "taskType": "IR",
+      "task": "TasksDueNextWeek",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C043",
+      "taskType": "TC",
+      "task": "RetroCreatePlaylist",
+      "tags": ["data_entry", "repetition", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C045",
+      "taskType": "IR",
+      "task": "SimpleCalendarNextMeetingWithPerson",
+      "tags": ["information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C055",
+      "taskType": "TC",
+      "task": "SimpleCalendarAddOneEventInTwoWeeks",
+      "tags": ["data_entry", "math_counting", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C061",
+      "taskType": "TC",
+      "task": "RetroSavePlaylist",
+      "tags": ["search", "repetition", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C063",
+      "taskType": "TC",
+      "task": "RecipeDeleteDuplicateRecipes3",
+      "tags": ["data_edit", "parameterized"],
+      "environmentRecovered": null,
+      "outcome": "budget_exceeded"
+    },
+    {
+      "id": "C064",
+      "taskType": "TC",
+      "task": "ExpenseAddMultipleFromMarkor",
+      "tags": ["transcription", "repetition", "multi_app", "data_entry", "memorization", "parameterized"],
+      "environmentRecovered": 0,
+      "outcome": "goal_not_met"
+    },
+    {
+      "id": "C066",
+      "taskType": "TC",
+      "task": "RecipeAddMultipleRecipesFromMarkor",
+      "tags": ["data_entry", "multi_app", "screen_reading", "memorization", "parameterized"],
+      "environmentRecovered": null,
+      "outcome": "budget_exceeded"
+    },
+    {
+      "id": "C078",
+      "taskType": "IR",
+      "task": "TasksHighPriorityTasks",
+      "tags": [
+        "complex_ui_understanding",
+        "search",
+        "information_retrieval",
+        "transcription",
+        "parameterized"
+      ],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C079",
+      "taskType": "TC",
+      "task": "ExpenseAddMultipleFromGallery",
+      "tags": ["multi_app", "screen_reading", "data_entry", "information_retrieval", "parameterized"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C080",
+      "taskType": "TC",
+      "task": "BrowserMultiply",
+      "tags": ["math_counting", "memorization", "screen_reading"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C081",
+      "taskType": "TC",
+      "task": "TurnOffWifiAndTurnOnBluetooth",
+      "tags": [],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    },
+    {
+      "id": "C095",
+      "taskType": "TC",
+      "task": "RecipeDeleteMultipleRecipesWithNoise",
+      "tags": ["parameterized", "search", "complex_ui_understanding", "repetition"],
+      "environmentRecovered": 1,
+      "outcome": "success"
+    }
+  ]
+}

@@ -6,6 +6,7 @@ const files = [
     ...globSync("apps/*/tests/**/*.test.ts"),
     ...globSync("apps/browser/tests/*.test.js"),
     ...globSync("tools/tests/*.test.ts"),
+    ...globSync("evaluations/*/tests/*.test.ts"),
   ]),
 ].sort();
 if (!files.length) throw new Error("No tests found");

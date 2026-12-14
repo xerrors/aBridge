@@ -129,63 +129,9 @@ OIDC 用于登录管理台。通过 Yuxi 调用 MCP 时，还需要启用委托�
 
 ## 评测与验证
 
-评测结果按客户端和任务集记录。各套件使用自己的任务、种子和预算，完整数据与测量版本见报告。
+[任务评测](evaluations/README.md)包括 WebArena-Verified 和本轮 AndroidWorld Pi 的结果。
 
-<!-- benchmark:coverage:start -->
-
-| 客户端                 | 公开 Agent 任务                                            | 已验证的范围                                                  | 证据                                                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Chrome 扩展**        | MiniWoB++ **12/12**                                        | 实际 Chrome 扩展，6 类网页任务                                | [方法](docs/benchmarks/miniwob.md) · [数据](docs/benchmarks/miniwob-v2-results.json)                                                                                 |
-| **Android 预览**       | AndroidWorld 回归 **15/15（100%）**；挑战 **15/30（50%）** | Android 13 模拟器，覆盖文件管理、笔记和跨应用任务             | [方法](docs/benchmarks/android-world.md) · [回归数据](docs/benchmarks/android-world-results.json) · [挑战数据](docs/benchmarks/android-world-challenge-results.json) |
-| **macOS App**          | 暂无公开任务分数                                           | 原生 App 构建、设备连接与执行回归                             | [原生验证](tools/README.md)                                                                                                                                          |
-| **Windows 客户端预览** | 暂无公开任务分数                                           | Windows x64 CI 验包，覆盖设备绑定、权限控制、Shell 和文件操作 | [Windows 验证](docs/windows-client.md#验证)                                                                                                                          |
-| **Linux CLI**          | 暂无公开任务分数                                           | amd64 / arm64 CI，真实 Server 联调覆盖 Shell 和文件工具       | [Linux 验证](apps/linux-client/README.md)                                                                                                                            |
-
-<!-- benchmark:coverage:end -->
-
-<details>
-<summary>Chrome MiniWoB++ 逐题结果、耗时与复现</summary>
-
-<!-- benchmark:miniwob:start -->
-
-使用 **gpt-6.1-sol（medium）** 运行 MiniWoB++ 适配任务，共完成 **12/12（100.0%）**。任务、种子和预算在运行前确定，每例运行一次。
-
-主对照使用种子 0 和 1，基线完成 **5/12**，修复后完成 **12/12**。基线已包含浏览器启动修复。两侧使用相同的模型目录、评测器、任务提示和预算。额外种子 2 单独运行，完成 **6/6**。审核排除 **0** 例。
-
-![浏览器工具优化前后对照](docs/benchmarks/miniwob-v2-comparison.svg)
-
-| 任务                     | 修复前 | 修复后 | Agent P50（秒） | 工具调用总数 | 已知输入 / 输出 tokens | 用量覆盖 |
-| ------------------------ | ------ | ------ | --------------- | ------------ | ---------------------- | -------- |
-| `form-sequence-3`        | 2/2    | 2/2    | 72.0            | 12           | 417797 / 858           | 2/2      |
-| `email-inbox-forward-nl` | 0/2    | 2/2    | 84.8            | 10           | 384893 / 1028          | 2/2      |
-| `book-flight`            | 0/2    | 2/2    | 146.1           | 23           | 852591 / 1711          | 2/2      |
-| `navigate-tree`          | 0/2    | 2/2    | 42.7            | 4            | 194238 / 498           | 2/2      |
-| `click-menu-2`           | 2/2    | 2/2    | 60.1            | 8            | 321924 / 812           | 2/2      |
-| `multi-layouts`          | 1/2    | 2/2    | 66.0            | 10           | 361814 / 820           | 2/2      |
-
-每例限 180 秒和 40 次工具调用，并发 2。Agent 可以通过 DOM 和截图观察页面，也可以读取、操作和等待。P50 从 CLI 启动开始计时，包含模型调用及已启动的失败任务。表中的 token 是已报告样本的合计，输入包含缓存。缺少用量的样本记为未知。
-
-失败分类：无。用量覆盖 12/12，会话清理 12/12。
-
-两侧都通过 CLI 参数加载同一份从缓存逐字复制的模型目录，以避开目录刷新超时。实际耗时仍会随模型服务和网络变化。
-
-模型目录的 SHA-256 为 `578e4bab76fbd3999747b7d3c8c34b83a4cdbef4a3bd033f21f0399e094f1c3d`。
-
-测量版本为 v0.4.16（c02c42b）。环境为 Apple M4 / darwin arm64 / Chrome/153.0.8010.12 / Node v22.23.5 / codex-cli 0.166.0，记录于 2026-11-18T02:07:05.629Z。
-
-结果对应 Chrome 扩展上的 6 类适配任务，每类 2 个种子，采用这里列出的时间预算。早期固定策略的 30/30 见执行链冒烟记录。[评测方法](docs/benchmarks/miniwob.md) · [工具修复报告](docs/benchmarks/browser-reliability-v2.md) · [全量报告](docs/benchmarks/cases-all.md) · [标准审核报告](docs/benchmarks/cases-conforming.md) · [逐次实测数据](docs/benchmarks/miniwob-v2-results.json)
-
-```sh
-npm run benchmark:miniwob
-```
-
-<!-- benchmark:miniwob:end -->
-
-</details>
-
-### AndroidWorld
-
-两台 Pixel 6 / Android 13 模拟器负责运行公开任务。Agent 通过 Android 客户端观察和操作，AndroidWorld 生成数据并独立判分。回归集覆盖文件管理与笔记编辑，挑战集增加了跨应用录入和长流程任务。独立的直接文件接口验收 **3/3**，单列于 [AndroidWorld 报告](docs/benchmarks/android-world.md)。
+客户端验证见 [macOS App](tools/README.md#macos-构建安装与发布)、[Windows 客户端](docs/windows-client.md#验证)和 [Linux CLI](apps/linux-client/README.md)。
 
 ## 授权与安全边界
 

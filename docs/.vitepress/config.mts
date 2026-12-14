@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readdir } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
@@ -20,7 +20,7 @@ export default defineConfig({
     logo: { src: "/assets/brand/wordmark.svg", alt: "aBridge 首页" },
     nav: [
       { text: "工作原理", link: "/#runtime" },
-      { text: "任务评测", link: "/#benchmarks" },
+      { text: "任务评测", link: "https://github.com/xerrors/aBridge/tree/main/evaluations" },
       { text: "文档", link: "/guide/start" },
       { text: "GitHub", link: "https://github.com/xerrors/aBridge" },
     ],
@@ -33,17 +33,6 @@ export default defineConfig({
           { text: "Windows 客户端", link: "/windows-client" },
           { text: "浏览器客户端", link: "/browser-profile-design" },
           { text: "变更记录", link: "/changelog" },
-        ],
-      },
-      {
-        text: "评测报告",
-        collapsed: true,
-        items: [
-          { text: "MiniWoB++", link: "/benchmarks/miniwob" },
-          { text: "浏览器可靠性", link: "/benchmarks/browser-reliability-v2" },
-          { text: "全量案例", link: "/benchmarks/cases-all" },
-          { text: "案例审核", link: "/benchmarks/cases-conforming" },
-          { text: "AndroidWorld", link: "/benchmarks/android-world" },
         ],
       },
       {
@@ -66,14 +55,7 @@ export default defineConfig({
     skipToContentLabel: "跳至正文",
   },
   async buildEnd({ outDir }) {
-    // Markdown links to raw reports and theme URLs retain their original paths.
-    const reports = await readdir(join(docsDir, "benchmarks"));
-    const assets = [
-      "assets/brand/bridge.svg",
-      "assets/brand/wordmark.svg",
-      ...reports.filter((name) => name.endsWith(".json")).map((name) => `benchmarks/${name}`),
-    ];
-    for (const asset of assets) {
+    for (const asset of ["assets/brand/bridge.svg", "assets/brand/wordmark.svg"]) {
       const destination = join(outDir, asset);
       await mkdir(dirname(destination), { recursive: true });
       await copyFile(join(docsDir, asset), destination);

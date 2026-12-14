@@ -7,4 +7,8 @@
 | aBridge        | **464/684（67.84%）** | **2.66 亿 token** | **¥70.76** |      231.94 秒 |
 | Playwright MCP |     457/684（66.81%） |     4.65 亿 token |    ¥105.27 |  **186.20 秒** |
 
-[MiniWoB++](../docs/benchmarks/miniwob.md)
+## AndroidWorld · 116 个官方任务模板
+
+2026 年 12 月 14 日，历史内部候选版使用 Pi 1.9.0 和 DeepSeek V4.1 Flash 在三台 Android 13 模拟器上实测。首跑 **92/114（80.70%）**，恢复环境故障后 **96/114（84.21%）**。C030 和 C039 预先排除计分，官方评分为 1 计为通过。[逐题结果](AndroidWorld/results/2026-12-14.json)
+
+公开版使用固定模型响应在实际模拟器上完成 B010，官方评分为 **1.0**，清理成功。[运行入口](AndroidWorld/pi/README.md)

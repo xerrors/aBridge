@@ -22,10 +22,6 @@
 
 [package-consumer.test.ts](tests/package-consumer.test.ts) 使用受控进程验证检查器会拒绝缺失资源及提前异常退出、保留验证与关闭的双重错误，并关闭进程；由 `test` 自动发现，无需预先打包。实际依赖和 WASM 仍由候选包检查验证。分发方式、CLI 或脚本运行时调整时，同步维护对应探针和测试，不把当前依赖布局当成永久契约。
 
-## 浏览器 Benchmark
-
-`npm run benchmark:miniwob` 使用固定模型的真实 Codex Agent，通过 MCP、Server、WebSocket 和实际扩展完成冻结的 MiniWoB++ 任务（6 类 × 2 个种子）。需要已登录的 Codex CLI 和 Chrome for Testing；入口为 `tools/bench/agent-run.ts`。`benchmark:smoke` 单独运行固定策略冒烟测试。真实评测不纳入 CI；CI 只核验已提交结果与 README 一致。[方法、评分与复现](../docs/benchmarks/miniwob.md)。
-
 ## macOS 构建、安装与发布
 
 | 文件                                           | 用途                                 | 入口                                       |
@@ -83,5 +79,5 @@ ABRIDGE_BROWSER_TEST_PYTHON=/absolute/path/to/.venv/bin/python \
 node --import tsx --test --test-name-pattern='packaged browser restores' apps/server/tests/identity.test.ts
 ```
 
-`npm run test:browser:reliability:live` 使用独立真实 Chrome 和自有页面验证通用输入与恢复。`benchmark:miniwob -- --model-catalog /absolute/path/to/models.json` 固定实际模型元数据并记录其摘要，`--holdout` 单独运行额外 seed=2（非盲测）。[对照方法与边界](../docs/benchmarks/browser-reliability-v2.md)。
+`npm run test:browser:reliability:live` 使用独立真实 Chrome 和自有页面验证通用输入与恢复。
 原生回归覆盖电脑执行、WebSocket/Shell 生命周期、共享契约、授权和原生更新器。`npm run test:desktop` 在 Apple Silicon macOS 构建完整 App，运行 `apps/desktop/tests/` 下的测试以及 `tools/tests/` 下的原生和安装器测试。macOS 上的 `npm run check` 也会构建完整 App 并运行全部测试。

@@ -44,4 +44,4 @@ An observation of aBridge's own settings advertises only the system navigation t
 
 On Android 11 and 12, the focused editor can expose its own enter action. When available, it appears as `enter` in `supported_keys` and invokes the action configured by the editor. Explicit `search` and `done` keys require Android 13 or newer. The text replacement action is available on all supported versions when the field exposes accessible editing.
 
-See the [public benchmark procedure](../../docs/benchmarks/android-world.md) for emulator setup and result interpretation.
+See the [AndroidWorld Pi runner](../../evaluations/AndroidWorld/pi/README.md) for emulator evaluation.
