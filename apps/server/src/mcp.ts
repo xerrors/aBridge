@@ -58,7 +58,10 @@ function prioritize(container: JsonObject, keys: readonly string[]): JsonObject 
 
 const desktopObservationFields = [
   "observation_id",
+  "platform",
   "available_actions",
+  "supported_actions",
+  "supported_keys",
   "keyboard_focus",
   "hint",
   "window",
@@ -69,6 +72,7 @@ const desktopObservationFields = [
   "pixel_actions",
   "coordinate_space",
   "geometry",
+  "elements_truncated",
 ] as const;
 
 /** Native MCP images are separate content blocks, never duplicated in JSON text. */
@@ -110,6 +114,7 @@ export function contentResponse(
         "window_candidates",
         "effect",
         "delivery",
+        "verification",
         "observation",
       ]);
     }
@@ -255,13 +260,13 @@ export function createMcpServer(control: ControlService, agentConnection: AgentC
   );
   register(
     "computer_observe",
-    "On macOS, omit pid and window_id or pass the selected window's pid alone to refresh it. For a new target, pass pid for an app with one window or choose pid and window_id from computer_windows. Read available_actions and keyboard_focus. Use desktop=true for an explicit whole-desktop task. On Android use desktop=true and read supported_actions, supported_keys, and focus_status. An unconfirmed screen is read-only. References expire after 120 seconds or an action.",
+    "On Android, use desktop=true to observe the current screen. Read result.observation_id, supported_actions, supported_keys and focus_status. Elements with the same group_ref or with that element_ref share one native click or long press target. When a label has action_owner_ref, use that separate element_ref and its advertised capabilities to act on the containing collection item. Elements with the same collection_item_ref share a native Android collection item. Optional collection_row_index and collection_column_index are zero-based platform values. Elements with the same collection_child_ref share a direct subtree of a declared collection. Compare these references only within one observation. Use element_ref for actions. Query matches case-insensitive substrings of visible accessibility labels. query_match=false marks context from an associated collection subtree or action group, or a linked action owner. When elements_truncated is true, inspect the screenshot or narrow the query. Coordinate input requires pixel_actions=true and uses pixels from the screenshot attached to that observation. An unconfirmed screen is read-only. On macOS, omit pid and window_id or pass the selected window's pid alone to refresh it. For a new target, pass pid for an app with one window or choose pid and window_id from computer_windows. Read available_actions and keyboard_focus. Use desktop=true for an explicit whole-desktop task. References expire after 120 seconds or an action.",
     computerObserveSchema.safeExtend(base),
     (a, signal) => exec("computer_observe", a, signal),
   );
   register(
     "computer_act",
-    "Act once with an observation_id from this session. Check available_actions on macOS or supported_actions and supported_keys on Android. Prefer a supported element_ref action. On a refused action with recovery.action=observe_again, observe once, verify the intended target and retry using the new reference. On user_handoff, stop sending input and ask the user to switch away from the protected screen. If execution is unknown, verify the effect before continuing. On macOS, middle and double clicks require screenshot coordinates. Window screenshot clicks default to background and need an unchanged window image. Use explicit action.delivery_mode=foreground for a screenshot click only when the intended target has verified focus; whole-desktop and modified clicks require it. A covering window can be reported in error.desktop. Use result.observation directly, including any new window target. Set screenshot=true for visual follow-up. wait_after_ms defaults to 2000. On Windows, type with element_ref writes a writable control and is refused as unsupported_element_action when that control cannot be written, while type without element_ref sends Unicode characters to the current foreground; the receipt reports text_delivery as element_value or unicode_input, and an executed receipt does not prove the target contains the text, so observe the target before treating it as present.",
+    "Act with the latest observation_id from this session. On Android, choose from its supported_actions and supported_keys. Prefer a suitable element_ref from that observation. Use set_progress for a control with range.writable=true. Coordinate actions use pixels from the same observation and require pixel_actions=true. An executed receipt confirms device execution. Check result.observation for the effect in the app and use its new observation_id and window target. For one Android input, verify optionally checks an exact visible label and filters the follow-up observation. A match in result.verification can come from a preexisting or transient label. Confirm completed changes in the app. If verification is inconclusive or execution is unknown, observe before sending more input. Set screenshot=true when the next step needs a screenshot. After a refusal, use result.observation if supplied. With error.recovery.action=observe_again, observe once if needed, verify the intended target, and retry with the new reference. For screenshot_required, obtain a fresh screenshot before coordinate input. On user_handoff, stop sending input and ask the user to switch away from the protected screen. On macOS, check available_actions. Middle and double clicks require screenshot coordinates. Window screenshot clicks default to background and need an unchanged window image. Set action.delivery_mode=foreground only when the intended screenshot target has verified focus. Whole-desktop and modified clicks require foreground. A covering window can be reported in error.desktop. An optional result.effect describes visible changes (changed, no_change_observed or unknown). Changes list affected properties without text values. Verify the outcome before repeating a write. wait_after_ms defaults to 2000. On Windows, type with element_ref writes a writable control and is refused as unsupported_element_action when that control cannot be written, while type without element_ref sends Unicode characters to the current foreground; the receipt reports text_delivery as element_value or unicode_input, and an executed receipt does not prove the target contains the text, so observe the target before treating it as present.",
     computerActSchema.safeExtend(base),
     (a, signal) => exec("computer_act", a, signal),
   );

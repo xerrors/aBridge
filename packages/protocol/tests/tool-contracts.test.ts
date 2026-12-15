@@ -3,10 +3,30 @@ import assert from "node:assert/strict";
 import {
   browserActionSchema,
   browserLocateActSchema,
+  computerActionEffectSchema,
   deviceErrorSchema,
   parseDeviceToolRequest,
   toolArgumentSchemas,
 } from "@abridge/protocol";
+
+test("Android action effects require differences only when visible change was observed", () => {
+  const difference = { property: "checked", before: false, after: true };
+  for (const effect of [
+    { status: "changed", changes: [] },
+    { status: "changed", changes: [{ ...difference, after: false }] },
+    { status: "no_change_observed", changes: [difference] },
+    { status: "unknown", changes: [difference] },
+  ]) {
+    assert.equal(computerActionEffectSchema.safeParse(effect).success, false);
+  }
+  for (const effect of [
+    { status: "changed", changes: [difference, { property: "text" }] },
+    { status: "no_change_observed", changes: [] },
+    { status: "unknown", changes: [] },
+  ]) {
+    assert.deepEqual(computerActionEffectSchema.parse(effect), effect);
+  }
+});
 
 test("device occlusion diagnostics preserve bounded window identities and recovery", () => {
   const error = {
@@ -23,6 +43,17 @@ test("device occlusion diagnostics preserve bounded window identities and recove
     deviceErrorSchema.safeParse({ ...error, desktop: { ...error.desktop, blocker: { pid: 10 } } }).success,
     false,
   );
+});
+
+test("device observation diagnostics preserve only known refusal reasons", () => {
+  const error = { code: "stale_observation", message: "Observe the screen again" };
+  for (const observation_reason of ["not_current", "expired", "window_changed"]) {
+    assert.deepEqual(deviceErrorSchema.parse({ ...error, observation_reason }), {
+      ...error,
+      observation_reason,
+    });
+  }
+  assert.equal(deviceErrorSchema.safeParse({ ...error, observation_reason: "unknown" }).success, false);
 });
 
 test("browser action references and locator inputs share the same action limits", () => {
@@ -59,6 +90,53 @@ test("tool parsing preserves defaults and rejects invalid combinations before ex
     { tool: "browser_act", arguments: { ...action.arguments, screenshot: true, observe_after: false } },
   ])
     assert.throws(() => parseDeviceToolRequest(request));
+});
+
+test("Android screenshot reference marks are optional and require a boolean flag", () => {
+  const schema = toolArgumentSchemas.computer_observe;
+  assert.deepEqual(schema.parse({ desktop: true }), { desktop: true, screenshot: true });
+  assert.deepEqual(schema.parse({ desktop: true, annotate_elements: true }), {
+    desktop: true,
+    screenshot: true,
+    annotate_elements: true,
+  });
+  assert.equal(schema.safeParse({ desktop: true, annotate_elements: "true" }).success, false);
+});
+
+test("setting Android progress requires a current element reference and a finite native value", () => {
+  const action = { type: "set_progress", element_ref: "e1", value: -1.25 };
+  const invoke = (input: unknown) =>
+    parseDeviceToolRequest({
+      tool: "computer_act",
+      arguments: { observation_id: "obs_12345678", action: input },
+    });
+  assert.deepEqual(invoke(action).arguments, {
+    observation_id: "obs_12345678",
+    action,
+    observe_after: true,
+    screenshot: false,
+    wait_after_ms: 2000,
+  });
+  assert.throws(() => invoke({ ...action, element_ref: undefined }));
+  for (const value of [undefined, "0.5", Infinity, NaN]) assert.throws(() => invoke({ ...action, value }));
+});
+
+test("Android visible verification requires a bounded nonblank label and a follow-up observation", () => {
+  const args = {
+    observation_id: "obs_12345678",
+    action: { type: "click", element_ref: "e1" },
+    verify: { label: "Completed", role: "TextView" },
+  };
+  const schema = toolArgumentSchemas.computer_act;
+  assert.deepEqual(schema.parse(args).verify, { ...args.verify, timeout_ms: 1500 });
+  assert.equal(schema.safeParse({ ...args, observe_after: false }).success, false);
+  for (const verify of [
+    { label: " " },
+    { label: "a".repeat(201) },
+    { label: "Completed", timeout_ms: 249 },
+    { label: "Completed", timeout_ms: 5001 },
+  ])
+    assert.equal(schema.safeParse({ ...args, verify }).success, false);
 });
 
 test("file and shell argument boundaries share UTF8 and NUL validation", () => {

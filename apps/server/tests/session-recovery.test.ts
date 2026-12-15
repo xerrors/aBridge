@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sessionInfoSchema, type Capability } from "@abridge/protocol";
 import { ControlService } from "../src/control.js";
+import { contentResponse } from "../src/mcp.js";
 import { Store } from "../src/store.js";
 import { commandOutputPage, characterLength } from "../src/command-output.js";
 import type { DeviceTransport, JsonObject } from "../src/types.js";
@@ -132,6 +133,52 @@ test("Android tool discovery, dispatch and recovery agree with the device profil
         f.control.operationStatus(f.agentConnection, operation.operation_id).error?.recovery?.action,
         recovery,
       );
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test("Android collection row refusal preserves the alternative input path", async () => {
+  const f = await fixture("android");
+  try {
+    const session = await f.control.openSession(f.agentConnection, f.device.id, ["screen", "input"]);
+    for (const [action, guidance] of [
+      [
+        "select_screen_coordinates",
+        "Select a screen target on the screenshot from this observation. Send its x and y with the same observation_id.",
+      ],
+      [
+        "observe_screenshot",
+        "Call computer_observe with screenshot=true before selecting a screen target for a coordinate action.",
+      ],
+    ] as const) {
+      const operation = await f.control.execute(
+        f.agentConnection,
+        session.id,
+        "computer_act",
+        { observation_id: "obs_12345678", action: { type: "click", element_ref: "e3" } },
+        undefined,
+        false,
+      );
+      const error = {
+        code: "collection_row_unidentified",
+        message: `The observation does not identify this collection row. ${guidance}`,
+        recovery: { action },
+      };
+      await f.control.receive(f.ticket, {
+        type: "result",
+        operation_id: operation.operation_id,
+        connection_epoch: f.ticket.epoch,
+        status: "refused",
+        error,
+      });
+      const receipt = f.control.operationStatus(f.agentConnection, operation.operation_id);
+      assert.equal(receipt.status, "refused");
+      assert.deepEqual(receipt.error, error);
+      const [text] = contentResponse(receipt, true).content;
+      assert.equal(text?.type, "text");
+      assert.deepEqual(JSON.parse(text.text).error, error);
     }
   } finally {
     await f.close();

@@ -1,7 +1,7 @@
 /** Opt-in native-browser regressions. Uses only an isolated fixture/profile, never personal pages. */
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { createBenchmarkEnvironment } from "./bench/environment.js";
+import { createBrowserRegressionEnvironment } from "./browser-regression-environment.js";
 
 const baseline = process.argv.includes("--baseline");
 const focusBaseline = process.argv.includes("--focus-baseline");
@@ -39,7 +39,7 @@ const address = fixture.address();
 if (!address || typeof address === "string") throw Error("Fixture did not start");
 const fixtureUrl = `http://127.0.0.1:${address.port}/`;
 const foregroundTabs = process.argv.includes("--foreground-tabs");
-const env = await createBenchmarkEnvironment({ fixtureUrl, foregroundTabs }).catch(async (error) => {
+const env = await createBrowserRegressionEnvironment({ foregroundTabs }).catch(async (error) => {
   await new Promise<void>((resolve) => fixture.close(() => resolve()));
   throw error;
 });

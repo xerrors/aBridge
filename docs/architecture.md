@@ -158,6 +158,8 @@ Android 的 hello 和心跳可上报 `interaction_state`（`ready`、`screen_off
 
 `devices_list` 与 `session_open` 通过 `available_tools` 公布默认参数下可用的设备工具。会话清单还受本次请求的能力约束。Server 按同一平台清单拒绝未实现的工具。桌面输入被拒绝后，`error.recovery.action` 可提示重新观察或请求用户接管。重新观察后应核对目标，并且只重试一次明确未执行的操作。
 
+Android 输入预检的 `stale_observation` 可附 `error.observation_reason`。`not_current` 表示所给引用和会话当前记录不匹配，`expired` 表示匹配的引用已超过 120 秒，`window_changed` 表示 Android 窗口事件已作废匹配的引用。作废后客户端只保留最近引用的识别信息用于诊断。若拒绝回执附带新观察，可核对后使用其引用。
+
 设备的 `platform`、`version` 和可选 `details` 保存最近一次通过身份校验且成功发送欢迎消息的连接上报，断连和 Server 重启后仍可读取。后续成功连接替换整份上报，缺失字段保持未知。基础字段 `platform` 保留平台标签，`version` 表示 aBridge 客户端或扩展版本。`details` 可包含系统及版本、发行版、架构和浏览器品牌及主版本。macOS 和 Linux 可提供主机名、型号和客户端进程的系统用户名，Linux 额外提供内核版本。归属账户来自 Server 的绑定关系。设备上报只用于展示和排障，授权仍由 Server 验证，在线状态由连接与心跳判定。失败、过期连接和凭据撤销后的迟到握手不会更新设备信息。
 
 有效能力取连接对该设备的策略、设备授权、会话请求、本机开关及实际就绪状态的交集。设备列举、执行和保留结果访问复用同一策略判定。每次执行重新核对所有者、密钥、撤销与过期状态、会话、能力和当前连接代次。收紧策略会终止不再满足要求的会话并请求取消在途操作；不会恢复本机暂停，也不能回滚已发生的副作用。桌面输入会话在同一设备上独占，浏览器任务分别持有自建标签页。
@@ -187,6 +189,10 @@ Agent 高频使用的公开引用保持短：`observation_id` 为 `obs_` 加 8 �
 
 `computer_windows` 按应用 PID 列出窗口，包含屏幕外窗口。`computer_observe` 在 macOS 上只传 `pid` 刷新同一应用时复用当前会话已选窗口。如果已选窗口消失，需显式选择新窗口。首次选择该应用时，唯一窗口直接观察；多个窗口返回 `window_selection_required`，提示先调用 `computer_windows(pid=...)` 再传 `pid` 与 `window_id` 选择；没有窗口返回 `window_unavailable`。显式传入 `window_id` 时须同时提供 `pid`，且 ID 必须是有效的正安全整数；缺少 PID 或 ID 非法时返回 `invalid_arguments`，错误信息说明缺失字段或提示从 `computer_windows` 取得有效 ID。省略目标时复用会话已选窗口，无目标返回 `target_required`；失败不会替换已选窗口。空窗口列表不能单独证明权限或 Space 问题。
 
+Android 元素可附 `collection_item_ref`，表示共享同一原生集合项。系统提供位置时返回从零开始的 `collection_row_index` 或 `collection_column_index`。缺少原生集合项时，`collection_child_ref` 表示共享同一已声明集合的直接子树。扫描完整且至少两个子树各有多个可观察字段时才给出此关联，带嵌套集合或原生集合项的子树不参与此回退。关联只在本次观察内有效，查询可以返回直接匹配项的同组上下文。动作继续使用 `element_ref` 并按原有目标校验执行。
+
+在直接连接 Android 设备的 `computer_observe` 中，`annotate_elements=true` 可为无标签的原生点击或长按目标加引用标记。回包仍只有一张截图，`geometry` 继续描述完整截图的像素坐标。若回包有 `screenshot_elements`，其中的 `element_ref` 对应该回包 `elements` 的元素，`badge` 给出图中标记占用的像素范围。选择操作时使用同一回包的 `observation_id` 和元素能力。省略标注选项时返回原图。目标重叠、标记会覆盖可读标签、观察截断或截图大小越限时，工具可省略标记或回到原图。标注也会在采样前短时间内或采样期间收到窗口、内容、滚动或文字变更事件时回退到原图。截图和无障碍树分开采样，系统未报告或较晚送达的变化仍可能造成像素和节点不一致。
+
 每次观察选择一个目标。整屏观察传 `desktop=true`，窗口观察传窗口目标。整屏截图前后都能确认同一个前台应用的唯一普通前窗时，结果标记 `focus_status=confirmed`。焦点查询有歧义、失败或期间切换时，仍返回可取得的观察和请求的截图，并标记 `focus_status=unconfirmed`、`pixel_actions=false`。截图错误、取消和会话关闭照常报告失败。
 
 macOS 观察优先返回 `observation_id`、`available_actions` 和适用的恢复提示，其后是目标窗口、截图几何与有界控件列表。桌面引用最长有效 120 秒，截图坐标的底层凭据可能更早过期。一次刷新从选窗开始就使旧引用失效。枚举或读取失败后仍可重试原目标，取得新引用再继续。动作投递也会消耗当前引用。元素点击使用观察中的元素引用；坐标点击必须使用同一观察的可操作截图和截图像素坐标。macOS 的中键点击和双击均使用截图坐标。窗口坐标点击默认 `action.delivery_mode=background`，由驱动按指定窗口投递。macOS 后台坐标点击重新校验目标窗口的可见性、几何及点击点的同应用覆盖。观察期间被同应用窗口覆盖的点在覆盖消失后仍须重新观察。窗口坐标点击投递前，客户端用相同方式重新截取该窗口并比对整窗像素。图像改变或无法核实时返回 `stale_observation`；动态窗口优先使用新观察中的可用元素引用。可识别的普通文档窗口使用 SDK 原图；需要系统单窗裁取的叠层在像素几何无法确认时仅提供可取得的辅助功能观察。
@@ -196,6 +202,10 @@ macOS 控制会话与内嵌 SDK 会话独立计时。每次获准观察时，客
 整屏和带修饰键的点击须显式指定 `action.delivery_mode=foreground` 并使用截图坐标。前台窗口点击要求截取时目标窗口焦点已确认，调用驱动前再次核对焦点、窗口位置与点击点遮挡，并为截图缩放保留边缘余量。驱动随后再次确认窗口焦点，通过系统鼠标投递。预检和系统投递之间桌面仍可能变化，动作后须核对目标窗口的实际结果。整屏动作（含键盘输入）要求观察时及执行前焦点一致。焦点无从确认时返回 `focus_unavailable`，前窗变化时返回 `focus_changed`。窗口位置变化或点击点被遮挡时分别返回 `window_frame_changed` 或 `window_point_occluded`。遮挡回执的 `error.desktop` 包含目标窗口、可识别的遮挡窗口和恢复动作。同应用遮挡提示观察该窗口，其他遮挡提示清除遮挡后观察原目标。恢复后使用新的引用和坐标。
 
 `computer_act` 默认附带 `result.observation`，可直接继续操作。动作执行完成后，先等待 `wait_after_ms` 再进行后续观察或截图：默认 `2000` 毫秒，接受 `0–10000` 的整数，`0` 表示不等待；`observe_after=false` 仅执行动作且不等待。复合观察需要同时具备 `input` 与 `screen`。macOS 会跟踪同应用新获焦点的窗口，或通过辅助功能确认原窗口上方新出现的菜单。归属不明确时，返回 `window_selection_required` 和 `window_candidates`，清除之前的选窗，等待调用方选择。当结果附带新窗口时继续使用其中的 `observation_id`。动作已执行而后观察失败时分别返回动作结果与 `observation_error`，只补观察，不重放动作。
+
+Android 单次输入可选传 `verify={label, role?, timeout_ms?}`，需保留 `observe_after=true`。输入交付后立即开始只读观察，代替固定的 `wait_after_ms`。设备在默认 1500 毫秒内查找完整且区分大小写的标签，超时可设为 250–5000 毫秒。标签匹配当前页面可见无障碍元素的正文、内容描述或状态描述，`role` 可限定元素类型。返回观察只包含标签查询与其上下文，请求截图时另给最终观察最多 2 秒。截图失败时可返回仍有效的无障碍观察，并另附 `observation_error`。独立的 `result.verification` 报告 `matched`、`not_seen`、`ambiguous`、`unavailable` 或 `interrupted`。命中时附上该观察中的 `element_ref`。观察缺失、焦点无法确认或扫描截断时，检查结果为 `unavailable`。单次观察可命中原本就存在或短暂出现的标签。调用方需另行确认业务结果及其是否持久。验证阶段只读。
+
+Android 动作回执可附 `result.effect`，报告可比较观察中的变化。状态为 `changed`、`no_change_observed` 或 `unknown`。文本变化只报告属性名。执行回执和观察到的变化均需结合任务目标判断业务结果，重试写操作前要核对原操作是否已生效。
 
 macOS 窗口观察的 `keyboard_focus` 分别报告已确认的窗口和接收键盘的控件状态。窗口按键需要可用的路由和已确认的窗口，不带元素引用直接输入文本还需要已确认的可编辑控件。指定元素引用时校验观察中该元素公布的动作。投递前发现窗口或键盘接收者发生变化时拒绝并提示刷新。
 

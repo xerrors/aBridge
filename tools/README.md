@@ -22,10 +22,6 @@
 
 [package-consumer.test.ts](tests/package-consumer.test.ts) 使用受控进程验证检查器会拒绝缺失资源及提前异常退出、保留验证与关闭的双重错误，并关闭进程；由 `test` 自动发现，无需预先打包。实际依赖和 WASM 仍由候选包检查验证。分发方式、CLI 或脚本运行时调整时，同步维护对应探针和测试，不把当前依赖布局当成永久契约。
 
-## 浏览器 Benchmark
-
-`npm run benchmark:miniwob` 使用固定模型的真实 Codex Agent，通过 MCP、Server、WebSocket 和实际扩展完成冻结的 MiniWoB++ 任务（6 类 × 2 个种子）。需要已登录的 Codex CLI 和 Chrome for Testing；入口为 `tools/bench/agent-run.ts`。`benchmark:smoke` 单独运行固定策略冒烟测试。真实评测不纳入 CI；CI 只核验已提交结果与 README 一致。[方法、评分与复现](../docs/benchmarks/miniwob.md)。
-
 ## macOS 构建、安装与发布
 
 | 文件                                           | 用途                                 | 入口                                       |
@@ -75,15 +71,15 @@
 
 `test:browser:live` 使用自有本机 HTTP 页面，核对三条批量提交的服务端记录、数字/邮箱替换与清空、跨调用状态、条件等待、长文快照分页、表格提取、键盘、滚动和同源 iframe 输入。测试直接运行实际 BrowserBridge 与 QuickJS，通过薄 Chrome API 适配器调用真实 CDP；它不替代已安装扩展的绑定、WebSocket 重连或商店包验收。标准 `check` 保持无需真实浏览器；服务端与扩展 worker 的线缆集成由自动测试单独覆盖。
 
-Linux 浏览器宿主接入、换绑与双设备远程授权验收使用解包后的客户端、启用沙盒的 Chromium、真实 Server 和测试 OIDC。先按[部署文档](../docs/deployment.md#无头-linux-浏览器客户端)准备发行包和依赖，再运行：
+Linux 浏览器换绑验收使用解包后的客户端、启用沙盒的 Chromium、真实 Server 和测试 OIDC。先按[部署文档](../docs/deployment.md#无头-linux-浏览器客户端)准备发行包和依赖，再运行：
 
 ```sh
 ABRIDGE_BROWSER_TEST_LAUNCHER=/absolute/path/to/abridge-client-browser \
 ABRIDGE_BROWSER_TEST_PYTHON=/absolute/path/to/.venv/bin/python \
-node --import tsx --test --test-name-pattern='packaged browser' apps/server/tests/identity.test.ts
+node --import tsx --test --test-name-pattern='packaged browser restores' apps/server/tests/identity.test.ts
 ```
 
 `node --import tsx tools/browser-reliability-live.ts --tabs-only` 验证默认后台标签，加 `--foreground-tabs` 验证前台标签。
 
-`npm run test:browser:reliability:live` 使用独立真实 Chrome 和自有页面验证通用输入与恢复。`benchmark:miniwob -- --model-catalog /absolute/path/to/models.json` 固定实际模型元数据并记录其摘要，`--holdout` 单独运行额外 seed=2（非盲测）。[对照方法与边界](../docs/benchmarks/browser-reliability-v2.md)。
+`npm run test:browser:reliability:live` 使用独立真实 Chrome 和自有页面验证通用输入与恢复。
 原生回归覆盖电脑执行、WebSocket/Shell 生命周期、共享契约、授权和原生更新器。`npm run test:desktop` 在 Apple Silicon macOS 构建完整 App，运行 `apps/desktop/tests/` 下的测试以及 `tools/tests/` 下的原生和安装器测试。macOS 上的 `npm run check` 也会构建完整 App 并运行全部测试。

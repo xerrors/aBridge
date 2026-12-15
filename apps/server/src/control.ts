@@ -24,6 +24,7 @@ import {
   parseDeviceToolRequest,
   operationIdPattern,
   deviceErrorSchema,
+  computerActionEffectSchema,
   type OperationError,
   type DeviceView,
   type McpDeviceView,
@@ -748,6 +749,16 @@ export class ControlService {
           recovery: { action: "select_supported_tool" },
         },
       );
+    if (
+      tool === "computer_act" &&
+      args.verify &&
+      (device.platform !== "android" || args.action.type === "click_refs")
+    )
+      throw new BridgeError(
+        "unsupported_verification",
+        "Visible verification requires one Android input action",
+        422,
+      );
     const connection = this.readyConnection(device.id, required);
     if (connection.kind === "browser") {
       const live = await this.waitForBrowserProbe(connection, signal);
@@ -1405,7 +1416,13 @@ export class ControlService {
           error.recovery ??= { action: "observe_again" };
         else if (error.code === "protected_surface") error.recovery ??= { action: "user_handoff" };
       }
-      this.finish(message.operation_id, message.status as OperationState, message.result, error);
+      let result = message.result;
+      if (pending.operation.tool === "computer_act" && object(result) && Object.hasOwn(result, "effect")) {
+        const { effect, ...rest } = result;
+        const parsed = computerActionEffectSchema.safeParse(effect);
+        result = parsed.success ? { ...rest, effect: parsed.data } : rest;
+      }
+      this.finish(message.operation_id, message.status as OperationState, result, error);
     }
   }
   private finish(id: string, status: OperationState, result?: unknown, error?: OperationError): void {
