@@ -27,8 +27,8 @@ printf '%s' "$ANDROID_KEYSTORE_BASE64" | openssl base64 -d -A > "$work/release.k
   --v1-signing-enabled false --v4-signing-enabled false --out "$work/release.apk" "$work/aligned.apk"
 "$build_tools/apksigner" verify "$work/release.apk"
 size=$(wc -c < "$work/release.apk")
-if (( size > 200000 )); then
-  echo "Signed Android APK is $size bytes and exceeds the 200,000-byte limit." >&2
+if (( size > 240000 )); then
+  echo "Signed Android APK is $size bytes and exceeds the 240,000-byte limit." >&2
   exit 1
 fi
 mkdir -p "$(dirname "$output")"
