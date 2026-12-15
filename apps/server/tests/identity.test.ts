@@ -1239,6 +1239,75 @@ test("OIDC rejects browser mismatch, nonce mismatch and external return paths", 
   }
 });
 
+test("platform device list follows MCP policy with an isolated read-only delegation", async () => {
+  const origin = "http://127.0.0.1:43219";
+  const f = await fixture({ publicOrigin: origin });
+  try {
+    const path = "/api/platform/devices";
+    const claims = { aud: origin + path, purpose: "abridge-devices-read", scope: "devices:read" };
+    const token = await f.token("user-a", claims);
+    const list = (key = token) => fetch(f.serverUrl + path, { headers: { authorization: "Bearer " + key } });
+    assert.equal((await list()).status, 401);
+    await f.login();
+    const { store } = f.server;
+    const connection = store.platformAgentConnection(f.issuer, "user-a", "abridge");
+    assert.ok(connection);
+    const ids = Array.from(
+      { length: 5 },
+      (_, i) => store.createDevice(connection.owner_id, "Device " + i, ["files"]).device.id,
+    );
+    const select = (count: number) =>
+      store.updateAgentConnection(
+        connection.id,
+        connection.name,
+        {
+          mode: "selected",
+          devices: ids.slice(0, count).map((device_id) => ({ device_id, capabilities: ["files"] })),
+        },
+        null,
+      );
+    for (const count of [2, 1, 0]) {
+      select(count);
+      const lastUsed: number | null = store.agentConnection(connection.id)!.last_used;
+      const response = await list();
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(store.agentConnection(connection.id)?.last_used, lastUsed);
+      const { devices } = (await response.json()) as { devices: { id: string }[] };
+      for (const device of devices)
+        assert.deepEqual(Object.keys(device).sort(), [
+          "id",
+          "kind",
+          "last_seen",
+          "name",
+          "paused",
+          "platform",
+          "status",
+        ]);
+      const visible = devices.map((d) => d.id).sort();
+      assert.deepEqual(visible, ids.slice(0, count).sort());
+      const mcp = await f.toolResult<{ devices: { id: string }[] }>(await f.mcp("devices_list"));
+      assert.deepEqual(visible, mcp.devices.map((d) => d.id).sort());
+    }
+    assert.equal((await list(await f.token())).status, 401);
+    assert.equal((await f.mcp("devices_list", {}, token)).status, 401);
+    for (const extra of [
+      { purpose: "abridge-delegation" },
+      { aud: origin + "/mcp" },
+      { aud: [claims.aud, origin + "/mcp"] },
+      { scope: "devices:read devices:operate" },
+      { scope: undefined },
+      { installation_id: "cube" },
+      { host_context: "run" },
+    ])
+      assert.equal((await list(await f.token("user-a", { ...claims, ...extra }))).status, 401);
+    store.revokeAgentConnection(connection.id);
+    assert.equal((await list()).status, 401);
+  } finally {
+    await f.close();
+  }
+});
+
 test("delegation enforces claims and current persisted Agent connection policy, revocation survives login", async () => {
   const f = await fixture();
   try {

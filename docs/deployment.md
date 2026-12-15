@@ -399,6 +399,10 @@ ABRIDGE_ALLOW_INSECURE_HTTP=true
 
 显式启用委托后，先登录管理台建立身份，再用同一 issuer 签发的 RS256 委托 JWT 调用 `POST /mcp`。令牌中的 `sub` 为登录时的主体，`aud` 为 `${ABRIDGE_PUBLIC_ORIGIN}/mcp`，`client_id` 为配置的 OIDC client ID，`purpose` 为 `abridge-delegation`。令牌须带 `iat` 和 `exp`，有效期最长 60 秒。Server 使用提供方 discovery 的 JWKS 验签。通过 MCP 的 `devices_list` 可以查看该连接获准使用的设备。
 
+平台的设备选择器可直接调用 `GET /api/platform/devices`，用 Bearer 传入同一签发方、主体、客户端和有效期约束下的独立 JWT。单一受众为 `${ABRIDGE_PUBLIC_ORIGIN}/api/platform/devices`，`purpose` 为 `abridge-devices-read`，`scope` 只能为 `devices:read`。令牌不能携带 `host_context`、`installation_id` 或 `revision`。此令牌与 MCP 委托不可互换。
+
+响应的 `devices` 数组仅含当前平台连接获准使用的设备，每项提供 `id`、`name`、`kind`、`status`、`paused`、`platform` 和 `last_seen`。没有可见设备时返回空数组。委托无效、平台连接缺失、过期或已撤销时返回 HTTP 401。查询不会建立连接、更新连接使用时间或唤醒设备。
+
 浏览器会话仍由 aBridge 持有，有效期 12 小时。退出/停用提供方账户不会立即注销已有 aBridge Cookie；平台停用用户后应停止签发委托，已签发令牌最多保留 60 秒。aBridge 本地撤权即时应用于后续操作与已有控制会话，不能回滚已发生副作用。身份提供方不可用时新登录和委托验证可能失败，本地账号与 Agent Key 继续工作。密钥轮换须保留旧验证公钥至少到已签发令牌过期，JWKS 缓存也需要考虑。
 
 更换 issuer 或 sub 前，请先安排新身份下的设备归属。Server 会把新的 `(issuer, sub)` 当作独立账户。数据库和操作记录的存储方式见架构文档。[架构与执行契约](architecture.md)

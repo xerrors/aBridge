@@ -27,6 +27,7 @@ import {
   deviceAuthorizationCancelSchema,
   managedBrowserBindingSchema,
   managedBrowserProvisionSchema,
+  platformDevicesSchema,
   personalBrowserProvisionSchema,
   managedBrowserRedeemSchema,
   adminCreateUserSchema,
@@ -738,6 +739,12 @@ export async function createServer(config: ServerConfig) {
     await control.invalidateDevice(row.device_id);
     reply.header("Cache-Control", "no-store");
     return browserBindingView(row);
+  });
+
+  app.get("/api/platform/devices", async (request) => {
+    const connection = await identity.authenticateDeviceList(bearer(request));
+    if (!connection) throw new BridgeError("unauthorized", "A device list delegation is required", 401);
+    return platformDevicesSchema.parse({ devices: control.devices(connection) });
   });
 
   app.all("/mcp", async (request, reply) => {

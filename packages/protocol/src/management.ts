@@ -69,6 +69,15 @@ const deviceSummarySchema = deviceMetadataSchema.extend({
   last_disconnect: connectionLossSchema.optional(),
 });
 
+/** 平台选择器只接收展示字段，不公开设备能力、操作与诊断信息。 */
+export const platformDevicesSchema = z.object({
+  devices: z.array(
+    deviceSummarySchema
+      .pick({ id: true, name: true, kind: true, paused: true, platform: true, last_seen: true })
+      .extend({ status: z.enum(["online", "offline"]) }),
+  ),
+});
+
 export const deviceViewSchema = deviceSummarySchema.extend({
   active_operations: z.array(z.string()),
 });

@@ -302,6 +302,22 @@ export class Identity {
     return { grant, payload };
   }
 
+  /** 只读委托仅解析登录建立的平台连接，不能携带宿主或浏览器执行上下文。 */
+  async authenticateDeviceList(token: string): Promise<AgentConnection | undefined> {
+    const payload = await this.verifyPlatformToken(token, "/api/platform/devices");
+    if (
+      payload?.purpose !== "abridge-devices-read" ||
+      payload.scope !== "devices:read" ||
+      typeof payload.aud !== "string" ||
+      typeof payload.sub !== "string" ||
+      payload.host_context !== undefined ||
+      payload.installation_id !== undefined ||
+      payload.revision !== undefined
+    )
+      return undefined;
+    return this.store.platformAgentConnection(this.config.issuer!, payload.sub, this.config.clientId!);
+  }
+
   async authenticate(token: string): Promise<AgentConnection | undefined> {
     const payload = await this.verifyPlatformToken(token, "/mcp");
     if (payload?.purpose !== "abridge-delegation") return undefined;

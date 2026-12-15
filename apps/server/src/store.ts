@@ -678,7 +678,7 @@ export class Store {
     return !!this.one("SELECT 1 FROM managed_browsers WHERE agent_connection_id=?", id);
   }
   /** 仅解析已登录建立且尚有效的外部平台授权。 */
-  delegatedAgentConnection(issuer: string, subject: string, clientId: string): AgentConnection | undefined {
+  platformAgentConnection(issuer: string, subject: string, clientId: string): AgentConnection | undefined {
     const row = this.one<{ agent_connection_id: string }>(
       "SELECT agent_connection_id FROM platform_connections WHERE issuer=? AND subject=? AND client_id=?",
       issuer,
@@ -692,6 +692,12 @@ export class Store {
       (agentConnection.expires_at !== null && agentConnection.expires_at <= nowSeconds())
     )
       return undefined;
+    return agentConnection;
+  }
+  /** 仅 MCP 委托记录使用时间，选择器刷新只读取平台授权。 */
+  delegatedAgentConnection(issuer: string, subject: string, clientId: string): AgentConnection | undefined {
+    const agentConnection = this.platformAgentConnection(issuer, subject, clientId);
+    if (!agentConnection) return undefined;
     this.run("UPDATE agent_connections SET last_used=? WHERE id=?", nowSeconds(), agentConnection.id);
     return agentConnection;
   }
