@@ -305,14 +305,20 @@ export class Identity {
   async authenticate(token: string): Promise<AgentConnection | undefined> {
     const payload = await this.verifyPlatformToken(token, "/mcp");
     if (payload?.purpose !== "abridge-delegation") return undefined;
+    const delegated = (connection: AgentConnection | undefined) =>
+      connection && typeof payload.host_context === "string"
+        ? { ...connection, hostContext: payload.host_context }
+        : connection;
     if (payload.installation_id !== undefined || payload.revision !== undefined) {
       const grant = this.browserIdentity(payload);
       const binding = managedBrowserBindingSchema.safeParse(payload);
       if (this.managedBrowserEnabled && grant && binding.success)
-        return this.store.managedBrowserConnection(grant, binding.data);
+        return delegated(this.store.managedBrowserConnection(grant, binding.data));
       return undefined;
     }
-    return this.store.delegatedAgentConnection(this.config.issuer!, payload.sub!, this.config.clientId!);
+    return delegated(
+      this.store.delegatedAgentConnection(this.config.issuer!, payload.sub!, this.config.clientId!),
+    );
   }
   private getConfiguration(): Promise<oidc.Configuration> {
     if (!this.enabled) throw new BridgeError("oidc_disabled", "External login is not configured", 404);

@@ -185,10 +185,17 @@ export function uncertainOutcome(caught: unknown) {
     recovery: { action: "browser_observe" as const, task_tab: "open" as const },
   });
 }
+export interface TaskTabOptions {
+  navigationTimeout?: number;
+  ownedTabs?: readonly number[];
+  foregroundTabs?: boolean;
+}
+
 export class TaskTabs {
   readonly chrome: typeof chrome;
   readonly cdp: BrowserCdp;
   readonly navigationTimeout: number;
+  private readonly foregroundTabs: boolean;
   private readonly taskRecords = new Map<string, TaskTab>();
   private generation = 0;
   private disposed = false;
@@ -210,16 +217,14 @@ export class TaskTabs {
   }
   constructor(
     chrome: typeof globalThis.chrome,
-    {
-      navigationTimeout = 15000,
-      ownedTabs = [],
-    }: { navigationTimeout?: number; ownedTabs?: readonly number[] } = {},
+    { navigationTimeout = 15000, ownedTabs = [], foregroundTabs = false }: TaskTabOptions = {},
   ) {
     this.chrome = chrome;
     this.cdp = new BrowserCdp((page, method, params) =>
       this.command(page, method, params, performance.now() + this.navigationTimeout),
     );
     this.navigationTimeout = navigationTimeout;
+    this.foregroundTabs = foregroundTabs;
     for (const tabId of ownedTabs) this.ownedTabIds.add(tabId);
     // The source navigation event also identifies target=_blank links with implicit noopener.
     const targetCreated = chrome.webNavigation?.onCreatedNavigationTarget;
@@ -695,7 +700,7 @@ export class TaskTabs {
       try {
         const reserved = session;
         onExecutionStart(session);
-        session.creation = this.chrome.tabs.create({ url, active: false }).then((tab) => {
+        session.creation = this.chrome.tabs.create({ url, active: this.foregroundTabs }).then((tab) => {
           if (tab.id === undefined) throw fail("invalid_tab", "浏览器未返回任务标签标识");
           reserved.tabId = tab.id;
           this.ownedTabIds.add(tab.id);
@@ -740,7 +745,7 @@ export class TaskTabs {
       session.openedTabs = undefined;
       try {
         onExecutionStart(session);
-        await this.chrome.tabs.update(session.tabId!, { url });
+        await this.chrome.tabs.update(session.tabId!, this.foregroundTabs ? { url, active: true } : { url });
         if (isCancelled()) throw fail("operation_cancelled", "导航期间任务已取消；不要重放");
       } catch (caught) {
         session.busy = false;

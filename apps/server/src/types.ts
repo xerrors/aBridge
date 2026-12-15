@@ -28,6 +28,8 @@ export interface Device extends DeviceMetadata {
   kind: DeviceKind;
 }
 export interface AgentConnection {
+  /** Opaque request context from a verified platform delegation, never persisted. */
+  hostContext?: string;
   id: string;
   owner_id: string;
   name: string;
@@ -98,7 +100,8 @@ export interface DeviceConnection {
   paused: boolean;
   interactionState?: DeviceInteractionState;
   heartbeatAt: number;
-  browserActivity?: { lastDeadline: number };
+  /** Timed-out browser dispatches awaiting a terminal receipt on this connection. */
+  unconfirmed?: Set<string>;
   sequence: number;
   transport: DeviceTransport;
 }

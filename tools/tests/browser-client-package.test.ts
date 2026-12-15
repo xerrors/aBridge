@@ -34,7 +34,16 @@ function put(path: string, content: string, executable = false) {
 }
 
 function packageFixture(directory: string) {
-  for (const file of ["package.json", "LICENSE", "abridge-client-browser", "requirements.txt", installer]) {
+  for (const file of [
+    "package.json",
+    "LICENSE",
+    "abridge-client-browser",
+    "abridge_browser.py",
+    "abridge_connect.py",
+    "SKILL.md",
+    "requirements.txt",
+    installer,
+  ]) {
     const relative = file === "package.json" || file === "LICENSE" ? file : `apps/browser-client/${file}`;
     const destination = join(directory, relative);
     mkdirSync(resolve(destination, ".."), { recursive: true });
@@ -85,6 +94,15 @@ function succeeded(result: ReturnType<typeof shell>) {
   assert.equal(result.status, 0, result.error?.message ?? result.stdout + result.stderr);
 }
 
+test("browser CLI recovers pending approvals and validates launch options", { skip: linuxOnly }, () => {
+  execFileSync("python3", [
+    "-I",
+    "-B",
+    join(root, "tools/tests/browser-connect.py"),
+    join(root, "apps/browser-client/abridge-client-browser"),
+  ]);
+});
+
 test(
   "browser package generates an executable installer and release uploads verified assets",
   { skip: linuxOnly },
@@ -94,7 +112,7 @@ test(
       const generated = packageFixture(directory);
       // Repack an existing non-executable output, not just a newly created file.
       chmodSync(generated, 0o600);
-      succeeded(shell(workflowRun("Build headless Linux browser distribution"), directory));
+      succeeded(shell(workflowRun("Build Linux browser distribution"), directory));
       const source = readFileSync(generated, "utf8");
       const digest = createHash("sha256")
         .update(readFileSync(join(directory, "dist/releases", archive)))
@@ -105,13 +123,30 @@ test(
       assert.equal(statSync(generated).mode & 0o777, 0o755);
       execFileSync("bash", ["-n", generated]);
       assert.match(execFileSync(generated, ["--help"], { encoding: "utf8" }), /用法/);
-      assert.equal(
-        execFileSync(
+      function member(name: string) {
+        return execFileSync(
           "tar",
-          ["-xOf", join(directory, "dist/releases", archive), "abridge-client-browser/version"],
+          ["-xOf", join(directory, "dist/releases", archive), `abridge-client-browser/${name}`],
           { encoding: "utf8" },
-        ).trim(),
-        version,
+        );
+      }
+      assert.equal(member("version").trim(), version);
+      assert.equal(member("adapter_api").trim(), "1");
+      assert.equal(
+        member("abridge_connect.py"),
+        readFileSync(join(root, "apps/browser-client/abridge_connect.py"), "utf8"),
+      );
+      const skill = member("SKILL.md");
+      assert.ok(skill.includes(version));
+      assert.match(skill, /--install-only/);
+      assert.doesNotMatch(skill, /@VERSION@/);
+      assert.equal(
+        member("abridge_browser.py"),
+        readFileSync(join(root, "apps/browser-client/abridge_browser.py"), "utf8"),
+      );
+      assert.equal(
+        member("extension/manifest.json"),
+        readFileSync(join(directory, "dist/browser/manifest.json"), "utf8"),
       );
 
       const upload = workflow
@@ -170,7 +205,7 @@ test(
           }),
         );
         const args = JSON.parse(readFileSync(capture, "utf8")) as string[];
-        for (const name of [installer, `${installer}.sha256`, archive, "SHA256SUMS"])
+        for (const name of [installer, `${installer}.sha256`, archive, `${archive}.sha256`, "SHA256SUMS"])
           assert.ok(args.includes(`release/${name}`));
       }
     } finally {
@@ -195,7 +230,7 @@ test("installer default profile uses the passwd account home instead of HOME", {
     [
       "-c",
       source.slice(0, source.lastIndexOf('\nmain "$@"')) +
-        '\nresolve_home /usr/bin/python3 "$FIXTURE_CONFIG" /fixture/nonexistent.service ""',
+        '\nresolve_environment /usr/bin/python3 "$FIXTURE_CONFIG" /fixture/nonexistent.service ""',
     ],
     {
       env: {
@@ -208,7 +243,7 @@ test("installer default profile uses the passwd account home instead of HOME", {
     },
   );
   succeeded(result);
-  assert.equal(result.stdout.trim(), expected);
+  assert.equal(result.stdout.split("\n")[0], `ABRIDGE_BROWSER_HOME=${expected}`);
 });
 
 const pythonFixture = `#!/usr/bin/python3
@@ -235,6 +270,7 @@ sys.modules["playwright"] = types.ModuleType("playwright")
 sys.modules["playwright.sync_api"] = api
 loaded = runpy.run_path(os.environ["FIXTURE_LAUNCHER"])
 g = loaded["main"].__globals__
+adapter = g["adapter"]
 def event(action):
     with (home / "events").open("a") as out: out.write(action + "\\n")
 @contextlib.contextmanager
@@ -244,6 +280,7 @@ def playwright():
 @contextlib.contextmanager
 def page(context): yield None
 class Browser:
+    def on(self, event, callback): pass
     def close(self): pass
     def cookies(self, url): pass
 def profile_status(page, timeout=5):
@@ -253,21 +290,23 @@ def profile_status(page, timeout=5):
 def device_request(origin, path, body=None, key=None):
     if key != "fixture-new-key": raise ValueError("invalid fixture key")
     return {"id": "fixture-browser", "kind": "browser", "capabilities": ["browser"]}
-def activate(playwright, home, binding, context=None, token=None, key=None):
+def activate_binding(context, home, binding, *, token=None, key=None):
     if key is not None:
         data = json.loads((home / "profile.json").read_text()) if (home / "profile.json").exists() else {}
         (home / "profile.json").write_text(json.dumps({**data, **binding, "revoked": False}))
-        g["save_binding"](home, binding)
+        adapter.save_binding(home, binding)
         event("bound-new-key")
-    return Browser()
-g.update(sync_playwright=playwright, connection_page=page, profile_status=profile_status,
-         device_request=device_request, activate=activate)
+g.update(sync_playwright=playwright, open_browser=lambda *args, **kwargs: Browser())
+adapter.connection_page = page
+adapter.profile_status = profile_status
+adapter.device_request = device_request
+adapter.activate_binding = activate_binding
 action = sys.argv[1]
 event(action)
 if action in {"run", "_serve"}: (home / "server.pid").write_text(str(os.getpid()))
 if action == "stop" and os.environ.get("FIXTURE_STOP_FAIL"): sys.exit(1)
 if action in {"run", "_serve"} and os.environ.get("FIXTURE_RUNTIME_REVOKE") and (home / "profile.json").exists():
-    # 真实 activate 发现撤销会删除 binding.json 并以失败退出，形成崩溃循环。
+    # 模拟原有服务启动时发现撤销、删除 binding.json 并退出。
     if json.loads((home / "profile.json").read_text()).get("revoked"):
         (home / "binding.json").unlink(missing_ok=True)
         sys.exit(1)
@@ -415,6 +454,37 @@ test(
     try {
       const generated = packageFixture(directory);
       const scenarios = [
+        { name: "install without a terminal or binding", installOnly: true, expected: 0 },
+        {
+          name: "first install prefers explicit profile over manager defaults",
+          installOnly: true,
+          managerEnvironment: ["ABRIDGE_BROWSER_HOME=/fixture/other"],
+          expected: 0,
+        },
+        {
+          name: "first install inherits the manager profile when omitted",
+          installOnly: true,
+          managerHome: true,
+          omitHome: true,
+          expected: 0,
+        },
+        { name: "install requires noninteractive sudo", installOnly: true, denySudo: true, expected: 1 },
+        { name: "install preserves custom units", installOnly: true, custom: true, expected: 1 },
+        {
+          name: "install preserves managed profiles",
+          installOnly: true,
+          platform: true,
+          bound: true,
+          expected: 1,
+        },
+        {
+          name: "upgrade keeps live binding and service environment",
+          installOnly: true,
+          managed: true,
+          running: true,
+          omitHome: true,
+          expected: 0,
+        },
         { name: "first binding", expected: 0, bind: true },
         { name: "existing stopped binding", bound: true, expected: 0 },
         { name: "existing ordinary running binding", running: true, expected: 0, stopped: true },
@@ -651,6 +721,10 @@ test(
             const install = join(account, `.local/lib/abridge-client-browser-${version}`);
             mkdirSync(home, { recursive: true, mode: 0o700 });
             const client = join(install, "abridge-client-browser");
+            const bundle = resolve(generated, "../abridge-client-browser");
+            cpSync(join(bundle, "abridge-client-browser"), join(install, "launcher"));
+            for (const module of ["abridge_browser.py", "abridge_connect.py"])
+              cpSync(join(bundle, module), join(install, module));
             put(client, launcherFixture, true);
             put(join(install, ".installed"), "");
             mkdirSync(join(install, ".venv/bin"), { recursive: true });
@@ -658,7 +732,12 @@ test(
             put(join(bin, "systemctl"), systemctlFixture, true);
             put(
               join(bin, "sudo"),
-              '#!/usr/bin/python3\nimport sys\nsys.exit(0 if sys.argv[1] == "loginctl" else "unexpected sudo command")\n',
+              `#!/usr/bin/python3
+import sys
+if sys.argv[1:-1] != ${scenario.installOnly ? '["-n","loginctl","enable-linger"]' : '["loginctl","enable-linger"]'}:
+    sys.exit("unexpected sudo command")
+sys.exit(${scenario.denySudo ? 1 : 0})
+`,
               true,
             );
             put(join(bin, "uname"), '#!/usr/bin/python3\nprint("x86_64")\n', true);
@@ -704,7 +783,7 @@ test(
               FIXTURE_MANAGER_ENVIRONMENT: managerEnvironment.join("\n"),
               PATH: `${bin}:${process.env.PATH}`,
               FIXTURE_CLIENT: client,
-              FIXTURE_LAUNCHER: join(root, "apps/browser-client/abridge-client-browser"),
+              FIXTURE_LAUNCHER: join(install, "launcher"),
               FIXTURE_MODE: scenario.missingBinding ? "_serve" : "run",
               FIXTURE_ACTIVE: scenario.managed ? "1" : "",
               FIXTURE_FRAGMENT: scenario.fragment ?? "",
@@ -730,11 +809,13 @@ test(
                 ? readFileSync(join(home, "profile.json"), "utf8")
                 : undefined;
               const pidBefore = scenario.running ? readFileSync(join(home, "server.pid"), "utf8") : undefined;
-              const result = spawnSync("/usr/bin/python3", ["-I", "-c", terminalFixture, generated, origin], {
-                env,
-                encoding: "utf8",
-                timeout: 20_000,
-              });
+              const result = spawnSync(
+                scenario.installOnly ? "bash" : "/usr/bin/python3",
+                scenario.installOnly
+                  ? [generated, "--install-only"]
+                  : ["-I", "-c", terminalFixture, generated, origin],
+                { env, encoding: "utf8", timeout: 20_000 },
+              );
               assert.equal(
                 result.status,
                 scenario.expected,
@@ -742,6 +823,26 @@ test(
               );
               const events = readFileSync(join(home, "events"), "utf8").trim().split("\n");
               const serviceEvents = readFileSync(join(account, "systemctl-events"), "utf8");
+              if (scenario.installOnly) {
+                assert.deepEqual(events, [""]);
+                assert.doesNotMatch(serviceEvents, /--user (enable|restart|start|stop) /);
+                if (scenario.expected === 0) {
+                  assert.match(serviceEvents, /--user daemon-reload/);
+                  assert.match(result.stdout, /connect --server .* --json/);
+                  assert.ok(readFileSync(unit, "utf8").includes(`ABRIDGE_BROWSER_HOME=${home}`));
+                } else {
+                  assert.doesNotMatch(serviceEvents, /daemon-reload/);
+                  if (scenario.custom) assert.equal(readFileSync(unit, "utf8"), initialUnit);
+                  else assert.ok(!existsSync(unit));
+                  if (scenario.denySudo) assert.match(result.stderr, /sudo -n/);
+                }
+                if (scenario.running || scenario.bound) {
+                  assert.deepEqual(JSON.parse(readFileSync(join(home, "binding.json"), "utf8")), initial);
+                  assert.equal(readFileSync(join(home, "profile.json"), "utf8"), profileBefore);
+                } else assert.ok(!existsSync(join(home, "binding.json")));
+                if (pidBefore) process.kill(Number(pidBefore), 0);
+                return;
+              }
               assert.equal(events.includes("bound-new-key"), scenario.bind ?? false);
               assert.equal(
                 events.includes("bind"),

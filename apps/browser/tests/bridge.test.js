@@ -12,7 +12,7 @@ import {
   selectValues,
   scrollElement,
 } from "../src/page-tools.ts";
-function fixture() {
+function fixture(foregroundTabs) {
   const event = () => ({
     listeners: [],
     addListener(fn) {
@@ -95,7 +95,7 @@ function fixture() {
       },
     },
   };
-  const bridge = new BrowserBridge(chrome, { now: () => now });
+  const bridge = new BrowserBridge(chrome, { now: () => now, foregroundTabs });
   const request = (method, session_id = "s1", params = {}, allowLargeEvaluationReceipt = false) =>
     bridge.dispatch({
       id: `request-${++sequence}`,
@@ -125,6 +125,10 @@ test("owns background task tabs, reuses only that tab, closes only task resource
   assert.equal(first.result.tab_id, 2);
   assert.equal(f.calls[0][1].active, false);
   await f.request("open", "s1", { url: "https://work.example/next" });
+  assert.deepEqual(
+    f.calls.find(([method]) => method === "update"),
+    ["update", 2, { url: "https://work.example/next" }],
+  );
   assert.equal(f.tabs.size, 2);
   await f.request("open", "s2", { url: "https://other.example/" });
   await f.request("close");
@@ -132,6 +136,22 @@ test("owns background task tabs, reuses only that tab, closes only task resource
   await f.request("stop");
   assert.deepEqual(f.removed, [2, 3]);
   assert.equal(f.tabs.get(1).url, "https://personal.example/");
+});
+test("foreground navigation activates the same owned tab across sessions", async () => {
+  const f = fixture(true);
+  await f.request("open", "s1", { url: "https://work.example/" });
+  await f.request("open", "s2", { url: "https://other.example/" });
+  await f.request("open", "s1", { url: "https://work.example/next" });
+  assert.deepEqual(
+    f.calls.filter(([method]) => method === "create" || method === "update"),
+    [
+      ["create", { url: "https://work.example/", active: true }],
+      ["create", { url: "https://other.example/", active: true }],
+      ["update", 2, { url: "https://work.example/next", active: true }],
+    ],
+  );
+  assert.equal(f.tabs.get(3).url, "https://other.example/");
+  await f.request("stop");
 });
 test("refs resolve backend node handles and click uses native CDP input", async () => {
   const f = fixture();
@@ -3246,6 +3266,20 @@ test("neutral visual targets keep original DOM identity and reject malformed geo
   await f.request("open", "s1", { url: "https://example.com/" });
   const send = f.chrome.debugger.sendCommand;
   f.chrome.debugger.sendCommand = async (target, method, params) => {
+    if (method === "Accessibility.getFullAXTree") {
+      const { nodes } = await send(target, method, params);
+      // Enough text to fill the snapshot before the fallback icons would be appended.
+      return {
+        nodes: [
+          ...nodes,
+          ...Array.from({ length: 300 }, (_, i) => ({
+            backendDOMNodeId: 200 + i,
+            role: { value: "StaticText" },
+            name: { value: `Row ${i}` },
+          })),
+        ],
+      };
+    }
     if (method === "Runtime.evaluate" && params.expression.includes("capturePointerTargets"))
       return { result: { objectId: "pointer-root" } };
     if (method === "Runtime.getProperties")

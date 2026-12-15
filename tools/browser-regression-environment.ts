@@ -15,10 +15,14 @@ interface BrowserRegressionEnvironment {
   runDirectory: string;
   call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
   runCode(session: string, code: string): Promise<Record<string, unknown>>;
+  activeTabUrl(): Promise<string>;
+  targetUrls(): Promise<string[]>;
   close(): Promise<void>;
 }
 
-export async function createBrowserRegressionEnvironment(): Promise<BrowserRegressionEnvironment> {
+export async function createBrowserRegressionEnvironment(
+  options: { foregroundTabs?: boolean } = {},
+): Promise<BrowserRegressionEnvironment> {
   const root = resolve(import.meta.dirname, "..");
   const runs = join(root, ".local/browser-reliability");
   await mkdir(runs, { recursive: true });
@@ -47,6 +51,8 @@ export async function createBrowserRegressionEnvironment(): Promise<BrowserRegre
     });
     const extensionPath = join(runDirectory, "extension");
     await cp(join(root, "dist/browser"), extensionPath, { recursive: true });
+    if (options.foregroundTabs)
+      await writeFile(join(extensionPath, "installation.json"), JSON.stringify({ foreground_tabs: true }));
     const manifest = JSON.parse(await readFile(join(extensionPath, "manifest.json"), "utf8")) as Record<
       string,
       unknown
@@ -185,11 +191,27 @@ export async function createBrowserRegressionEnvironment(): Promise<BrowserRegre
       if (!record(response.result)) throw Error("Browser execution returned no result");
       return response.result;
     }
+    const chrome = browser;
     return {
       deviceId: device.device.id,
       runDirectory,
       call,
       runCode,
+      async activeTabUrl() {
+        const extension = await chrome.connectTarget(popupTarget.targetId);
+        try {
+          return await extension.evaluate<string>(
+            "chrome.tabs.query({active:true,currentWindow:true}).then(([tab]) => tab.url)",
+          );
+        } finally {
+          await extension.close();
+        }
+      },
+      async targetUrls() {
+        return (await chrome.targets())
+          .filter((target) => target.type === "page")
+          .map((target) => target.url);
+      },
       close,
     };
   } catch (error) {

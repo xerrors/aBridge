@@ -12,7 +12,6 @@ import {
   PROTOCOL_VERSION,
   OPERATION_START_SECONDS,
   SESSION_IDLE_SECONDS,
-  BROWSER_ACTIVITY_UPDATE,
   deviceCapabilities,
   deviceInteractionStateSchema,
   deviceMetadataSchema,
@@ -25,6 +24,7 @@ import {
   operationIdPattern,
   deviceErrorSchema,
   computerActionEffectSchema,
+  type BrowserHostRequest,
   type OperationError,
   type DeviceView,
   type McpDeviceView,
@@ -131,6 +131,7 @@ function sortedJson(value: unknown): string {
 export class ControlService {
   private readonly browserExecutions = new BrowserExecutions();
   private readonly deviceConnections = new Map<string, DeviceConnection>();
+  private readonly opening = new Set<{ deviceId: string; controller: AbortController }>();
   private readonly pending = new Map<string, Pending>();
   private readonly lastDisconnect = new Map<string, ConnectionLoss>();
   // Retain the last local policy across disconnects; offline status does not revoke completed results.
@@ -146,6 +147,10 @@ export class ControlService {
     readonly store: Store,
     private readonly now = nowSeconds,
     private readonly mono = monotonicSeconds,
+    private readonly prepareBrowser?: (
+      request: Omit<BrowserHostRequest, "browser_origin">,
+      signal?: AbortSignal,
+    ) => Promise<boolean>,
   ) {}
 
   start(): void {
@@ -168,11 +173,21 @@ export class ControlService {
     return current;
   }
   authorizedDevice(agentConnection: AgentConnection, deviceId: string): Device {
+    return this.requireDeviceAccess(agentConnection, deviceId).device;
+  }
+  private requireDeviceAccess(
+    agentConnection: AgentConnection,
+    deviceId: string,
+    required: Capability[] = [],
+  ) {
     const current = this.currentAgentConnection(agentConnection),
       device = this.store.device(deviceId);
-    if (!device || device.owner_id !== current.owner_id || deviceAccess(current, device).access !== "allowed")
+    const grant = device?.owner_id === current.owner_id && deviceAccess(current, device);
+    if (!device || !grant || grant.access !== "allowed")
       throw new BridgeError("not_found", "Device does not exist or is not granted", 404);
-    return device;
+    if (required.some((cap) => !grant.capabilities.includes(cap)))
+      throw new BridgeError("forbidden", "Requested capability is not granted", 403);
+    return { current, device };
   }
   devices(agentConnection: AgentConnection): McpDeviceView[] {
     const current = this.currentAgentConnection(agentConnection);
@@ -278,6 +293,19 @@ export class ControlService {
     requireLocalAccess(connection, required);
     return connection;
   }
+  /** Include every authorized entry point and unfinished work, even after the MCP request returns. */
+  installationBusy(installationId: string): boolean {
+    return this.store
+      .installationDevices(installationId)
+      .some(
+        ({ device_id }) =>
+          [...this.opening].some((o) => o.deviceId === device_id) ||
+          this.store.sessions(device_id).length > 0 ||
+          !!this.deviceConnections.get(device_id)?.unconfirmed?.size ||
+          [...this.pending.values()].some((p) => p.operation.device_id === device_id),
+      );
+  }
+
   async openSession(
     agentConnection: AgentConnection,
     deviceId: string,
@@ -290,47 +318,73 @@ export class ControlService {
       capabilities.some((cap) => !CAPABILITIES.includes(cap))
     )
       throw new BridgeError("invalid_capabilities", "Select valid, unique capabilities", 422);
-    const access = this.sessionOpenAccess(agentConnection, deviceId, capabilities);
+    const access = this.requireDeviceAccess(agentConnection, deviceId, capabilities);
     let { current } = access;
     const { device } = access;
-    if (device.kind === "browser") {
-      const live = await this.waitForLiveBrowser(
-        agentConnection,
+    const opening = { deviceId, controller: new AbortController() };
+    try {
+      if (device.kind === "browser") {
+        const installation = this.prepareBrowser && this.store.browserInstallation(deviceId);
+        const hostRequest = installation && {
+          ...installation,
+          online: !!this.currentDeviceSocket(device),
+          device_id: deviceId,
+          host_context: agentConnection.hostContext,
+          delegated: agentConnection.token_digest === null,
+        };
+        if (hostRequest && this.prepareBrowser) {
+          // Publish before the first await. Keep the entry until createSession has committed.
+          this.opening.add(opening);
+          const stop = opening.controller.signal;
+          signal = signal ? AbortSignal.any([signal, stop]) : stop;
+          for (let attempt = 0; ; attempt++) {
+            signal?.throwIfAborted();
+            this.requireDeviceAvailable(deviceId);
+            const observed = this.observedLocalAccess(deviceId);
+            if (observed) requireLocalAccess(observed, capabilities);
+            if (await this.prepareBrowser(hostRequest, signal)) break;
+            // The host encountered contention. Recheck grants before retrying the same installation.
+            const latest = this.requireDeviceAccess(agentConnection, deviceId, capabilities);
+            if (attempt >= 2 || latest.device.credential_version !== device.credential_version)
+              throw new BridgeError("device_offline", "Browser host changed or is still busy", 409);
+            hostRequest.online = !!this.currentDeviceSocket(latest.device);
+          }
+        }
+        const live = await this.waitForLiveBrowser(
+          agentConnection,
+          deviceId,
+          capabilities,
+          device.credential_version,
+          signal,
+        );
+        // Even probing the current socket can outlive the worker or the user's authorization.
+        if (hostRequest && this.prepareBrowser) {
+          if (!(await this.prepareBrowser({ ...hostRequest, verify_only: true }, signal)))
+            throw new BridgeError("device_offline", "Browser host could not confirm authorization");
+        }
+        ({ current } = this.requireDeviceAccess(agentConnection, deviceId, capabilities));
+        if (this.readyConnection(deviceId, capabilities) !== live)
+          throw new BridgeError("device_offline", "Browser connection changed while opening the session");
+      } else {
+        this.readyConnection(deviceId, capabilities);
+      }
+      signal?.throwIfAborted();
+      if (capabilities.includes("input") && this.inputOccupied(deviceId))
+        throw new BridgeError(
+          "desktop_busy",
+          "Desktop input is occupied; close the existing session if you have its ID, or wait for input to be released",
+          409,
+          { input_occupied: true },
+        );
+      return this.store.createSession(
+        current,
         deviceId,
         capabilities,
-        device.credential_version,
-        signal,
+        sessionDeadline(current, this.now() + SESSION_IDLE_SECONDS),
       );
-      ({ current } = this.sessionOpenAccess(agentConnection, deviceId, capabilities));
-      if (this.readyConnection(deviceId, capabilities) !== live)
-        throw new BridgeError("device_offline", "Browser connection changed while opening the session");
-    } else {
-      this.readyConnection(deviceId, capabilities);
+    } finally {
+      this.opening.delete(opening);
     }
-    signal?.throwIfAborted();
-    if (capabilities.includes("input") && this.inputOccupied(deviceId))
-      throw new BridgeError(
-        "desktop_busy",
-        "Desktop input is occupied; close the existing session if you have its ID, or wait for input to be released",
-        409,
-        { input_occupied: true },
-      );
-    const session = this.store.createSession(
-      current,
-      deviceId,
-      capabilities,
-      sessionDeadline(current, this.now() + SESSION_IDLE_SECONDS),
-    );
-    void this.publishBrowserActivity(this.deviceConnections.get(deviceId));
-    return session;
-  }
-  private sessionOpenAccess(agentConnection: AgentConnection, deviceId: string, capabilities: Capability[]) {
-    const current = this.currentAgentConnection(agentConnection),
-      device = this.authorizedDevice(current, deviceId);
-    const granted = deviceAccess(current, device).capabilities;
-    if (capabilities.some((cap) => !granted.includes(cap)))
-      throw new BridgeError("forbidden", "Requested capability is not granted", 403);
-    return { current, device };
   }
   private async waitForLiveBrowser(
     agentConnection: AgentConnection,
@@ -346,7 +400,7 @@ export class ControlService {
       while (this.mono() < deadline) {
         waitSignal.throwIfAborted();
         this.requireDeviceAvailable(deviceId);
-        const { device } = this.sessionOpenAccess(agentConnection, deviceId, capabilities);
+        const { device } = this.requireDeviceAccess(agentConnection, deviceId, capabilities);
         if (device.credential_version !== credentialVersion)
           throw new BridgeError("device_offline", "Browser credentials changed while opening the session");
         const observed = this.observedLocalAccess(deviceId);
@@ -431,32 +485,6 @@ export class ControlService {
     )
       return;
     this.store.renewSession(sessionId, sessionDeadline(agentConnection, this.now() + SESSION_IDLE_SECONDS));
-    void this.publishBrowserActivity(connection);
-  }
-  /** Report device occupancy without sharing session or agent identities. */
-  private browserActivity(ticket: DeviceConnection, skipUnchanged = false) {
-    const state = ticket.browserActivity;
-    if (!state) return;
-    const now = this.now();
-    const deadline =
-      !ticket.paused && ticket.capabilities.browser && !this.stopping.has(ticket.deviceId)
-        ? this.store
-            .sessions(ticket.deviceId)
-            .reduce((latest, session) => Math.max(latest, session.lease_until), 0)
-        : 0;
-    if (skipUnchanged && state.lastDeadline === deadline) return;
-    state.lastDeadline = deadline;
-    return { browser_activity_seconds: Math.min(SESSION_IDLE_SECONDS, Math.max(0, deadline - now)) };
-  }
-  private publishBrowserActivity(ticket: DeviceConnection | undefined): Promise<boolean> | undefined {
-    if (!ticket) return;
-    const activity = this.browserActivity(ticket, true);
-    if (activity)
-      return this.safeSend(ticket, {
-        type: BROWSER_ACTIVITY_UPDATE,
-        connection_epoch: ticket.epoch,
-        ...activity,
-      });
   }
   private operationResponse(
     agentConnection: AgentConnection,
@@ -577,7 +605,6 @@ export class ControlService {
       resulting,
       sessionDeadline(current, this.now() + SESSION_IDLE_SECONDS),
     );
-    void this.publishBrowserActivity(this.deviceConnections.get(device.id));
     return this.store.session(session.id)!;
   }
   private async endSession(
@@ -594,7 +621,6 @@ export class ControlService {
         type: "session_close",
         session_id: session.id,
         connection_epoch: connection.epoch,
-        ...this.browserActivity(connection),
         reason,
       });
   }
@@ -889,6 +915,8 @@ export class ControlService {
       pending.scriptEvaluation ? pending : undefined,
     );
     if (this.pending.has(id)) {
+      // A deadline settles the public result, not the device. Track only this socket's late receipts.
+      if (connection.kind === "browser") (connection.unconfirmed ??= new Set()).add(id);
       // Request cancellation without adding an unbounded send to the response deadline.
       void this.cancelMatching(device.id, "Result deadline exceeded", { operationId: id });
       const screenRead = required.length === 1 && required[0] === "screen";
@@ -983,6 +1011,11 @@ export class ControlService {
   ): Promise<void> {
     this.stopping.set(deviceId, (this.stopping.get(deviceId) ?? 0) + 1);
     try {
+      // A reconnect can replace the old socket as part of this very open.
+      if (status !== "connection_replaced")
+        for (const opening of this.opening)
+          if (opening.deviceId === deviceId)
+            opening.controller.abort(new BridgeError("device_busy", "Device stopped while opening", 409));
       for (const session of this.store.sessions(deviceId)) {
         this.browserExecutions.closeSession(session.id);
         this.store.closeSession(session.id, status);
@@ -993,7 +1026,6 @@ export class ControlService {
         await this.safeSend(connection, {
           type: "stop",
           connection_epoch: connection.epoch,
-          ...this.browserActivity(connection),
           reason,
         });
     } finally {
@@ -1077,7 +1109,6 @@ export class ControlService {
           await this.endAgentConnectionSession(session, "Connection permissions changed");
         else {
           this.store.renewSession(session.id, sessionDeadline(updated, session.lease_until));
-          await this.publishBrowserActivity(this.deviceConnections.get(session.device_id));
         }
       }),
     );
@@ -1255,10 +1286,6 @@ export class ControlService {
       interactionState,
       paused: hello.paused === true,
       heartbeatAt: this.mono(),
-      ...(device.kind === "browser" &&
-        hello.browser_activity === true && {
-          browserActivity: { lastDeadline: 0 },
-        }),
       sequence: 0,
       transport,
     };
@@ -1364,12 +1391,13 @@ export class ControlService {
         device_name: device.name,
         connection_epoch: ticket.epoch,
         lease_seconds: 30,
-        ...this.browserActivity(ticket),
         server_time: this.now(),
       });
       return;
     }
     if (typeof message.operation_id !== "string") return;
+    if (message.type === "result" && FINAL_STATES.has(message.status as OperationState))
+      ticket.unconfirmed?.delete(message.operation_id);
     const pending = this.pending.get(message.operation_id);
     if (!pending || pending.operation.device_id !== device.id || pending.operation.epoch !== ticket.epoch)
       return;
@@ -1527,7 +1555,6 @@ export class ControlService {
           await this.endSession(session, "Idle session expired", "expired");
       }),
     );
-    await this.publishBrowserActivity(ticket);
   }
   async shutdown(): Promise<void> {
     this.shuttingDown = true;

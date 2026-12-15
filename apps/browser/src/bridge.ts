@@ -6,6 +6,7 @@ import {
   uncertainOutcome,
   webURL,
   type TaskTab,
+  type TaskTabOptions,
   type ObservedTarget,
   type CdpResults,
 } from "./task-tabs.js";
@@ -313,14 +314,10 @@ export class BrowserBridge {
   readonly now: () => number;
   constructor(
     readonly chrome: typeof globalThis.chrome,
-    {
-      now = () => Date.now(),
-      navigationTimeout = 15000,
-      ownedTabs = [],
-    }: { now?: () => number; navigationTimeout?: number; ownedTabs?: readonly number[] } = {},
+    { now = () => Date.now(), ...options }: TaskTabOptions & { now?: () => number } = {},
   ) {
     this.now = now;
-    this.tabs = new TaskTabs(chrome, { navigationTimeout, ownedTabs });
+    this.tabs = new TaskTabs(chrome, options);
   }
   get sessionIds(): IterableIterator<string> {
     return new Set([...this.tabs.tasks.values()].map((page) => page.sessionId)).values();
@@ -959,6 +956,7 @@ export class BrowserBridge {
           );
           const elements = (array.result || []).filter((p) => /^\d+$/.test(p.name) && p.value?.objectId);
           if (elements.length > 16) pointerLimited = true;
+          const icons: SemanticCandidate[] = [];
           for (const property of elements.slice(0, 16)) {
             const objectId = property.value!.objectId!;
             const details = await this.tabs.command(
@@ -977,10 +975,17 @@ export class BrowserBridge {
             );
             if (!node?.backendNodeId || seenNodes.has(node.backendNodeId)) continue;
             seenNodes.add(node.backendNodeId);
-            semanticPage.candidates.push({
+            icons.push({
               backendNodeId: node.backendNodeId,
               item: { element_ref: "", role: "visualtarget", name: target.name, bounds: target.bounds },
             });
+          }
+          // Include visible icons before long text lists consume the snapshot budget.
+          // Merge once before filtering and pagination so offsets stay stable.
+          if (icons.length) {
+            const items = semanticPage.candidates;
+            const text = items.findIndex(({ item }) => item.role === "statictext");
+            items.splice(text < 0 ? items.length : text, 0, ...icons);
           }
         }
       }

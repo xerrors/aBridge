@@ -5,13 +5,11 @@ import { BrowserBridge } from "./bridge.js";
 import { collectBrowserDetails, browserPlatform, type BrowserIdentity } from "./browser-brand.js";
 import {
   BROWSER_AUTH_CALLBACK_PATH,
-  BROWSER_ACTIVITY_UPDATE,
   PROTOCOL_VERSION,
   CONNECTION_LEASE_SECONDS,
   OPERATION_START_SECONDS,
   deviceDispatchEnvelopeSchema,
   browserHelloSchema,
-  browserActivitySecondsSchema,
   deviceWelcomeSchema,
   deviceRenameSchema,
   deviceRenameResultSchema,
@@ -44,7 +42,6 @@ const incomingSchema = z
     session_id: z.string().optional(),
     operation_ids: z.array(z.string()).optional(),
     device_name: deviceRenameSchema.shape.name.optional(),
-    browser_activity_seconds: browserActivitySecondsSchema.optional(),
   })
   .passthrough();
 const profileSchema = z.object({
@@ -217,7 +214,6 @@ export class BrowserDeviceClient {
   private authenticated = false;
   private epoch: number | undefined;
   private lastAck = 0;
-  private activityUntil = 0;
   private leaseSeconds = CONNECTION_LEASE_SECONDS;
   private sequence = 0;
   private generation = 0;
@@ -641,7 +637,6 @@ export class BrowserDeviceClient {
                 protocol: PROTOCOL_VERSION,
                 device_key: this.profile.key,
                 instance_id: this.profile.instance_id,
-                browser_activity: true,
                 capabilities: { browser: true },
                 paused: !!this.profile.paused,
                 platform: browserPlatform(this.identity),
@@ -679,7 +674,6 @@ export class BrowserDeviceClient {
               this.authenticated = true;
               this.receiveName(message.device_name, connection);
               this.epoch = message.connection_epoch;
-              this.activityUntil = 0;
               this.sequence = 0;
               this.lastAck = this.now();
               this.leaseSeconds = Math.min(message.lease_seconds, CONNECTION_LEASE_SECONDS);
@@ -714,15 +708,6 @@ export class BrowserDeviceClient {
               return;
             }
             const message = parsed.data;
-            if (
-              message.connection_epoch === this.epoch &&
-              [BROWSER_ACTIVITY_UPDATE, "heartbeat_ack", "session_close", "stop"].includes(message.type) &&
-              message.browser_activity_seconds !== undefined
-            )
-              this.activityUntil =
-                message.browser_activity_seconds > 0
-                  ? this.now() + message.browser_activity_seconds * 1000
-                  : 0;
             if (message.type === "heartbeat_ack" && message.connection_epoch === this.epoch) {
               this.lastAck = this.now();
               this.recordConnection({ last_ack_at: this.lastAck });
@@ -832,9 +817,16 @@ export class BrowserDeviceClient {
     const session = storedSessionSchema.parse(
       await this.chrome.storage.session.get(["owned_task_tabs", "closed_sessions"]),
     );
+    const foregroundTabs = await this.fetch(this.chrome.runtime.getURL("installation.json"))
+      .then(
+        async (response) =>
+          response.ok &&
+          z.object({ foreground_tabs: z.boolean() }).parse(await response.json()).foreground_tabs,
+      )
+      .catch(() => false);
     this.assertRunning();
     this.closed = new Set(session.closed_sessions || []);
-    this.bridge = new BrowserBridge(this.chrome, { ownedTabs: session.owned_task_tabs });
+    this.bridge = new BrowserBridge(this.chrome, { ownedTabs: session.owned_task_tabs, foregroundTabs });
     await this.bridge.stop();
     this.assertRunning();
     await this.syncRecoveryAlarm();
@@ -1015,12 +1007,6 @@ export class BrowserDeviceClient {
           return {
             ok: true,
             connected,
-            active:
-              connected &&
-              !this.profile.paused &&
-              !this.profile.revoked &&
-              !this.replacement &&
-              now < this.activityUntil,
             configured: !!this.profile.key,
             revoked: !!this.profile.revoked,
             paused: !!this.profile.paused,
@@ -1210,7 +1196,6 @@ export class BrowserDeviceClient {
           try {
             if (message.type === "pause") {
               this.profile.paused = true;
-              this.activityUntil = 0;
               const stopping = this.stop();
               await settleControls([
                 stopping,
@@ -1234,7 +1219,6 @@ export class BrowserDeviceClient {
           return { ok: true };
         }
         if (message.type === "stop") {
-          this.activityUntil = 0;
           if (this.authenticated)
             this.send(this.socket, { type: "local_stop", connection_epoch: this.epoch });
           await this.stop();

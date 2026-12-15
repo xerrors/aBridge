@@ -245,7 +245,7 @@ test("denial, cancellation, expiry and account isolation never create a device",
   const other = { id: "another-account", username: "other" };
   try {
     const denied = service.start(request(), undefined, "http://127.0.0.1:8765");
-    const denyResult = new URL(service.decide(denied.id, f.user, false).redirect_url);
+    const denyResult = new URL(service.decide(denied.id, f.user, false).redirect_url!);
     assert.equal(denyResult.searchParams.get("error"), "access_denied");
     assert.equal(denyResult.searchParams.get("state"), state);
     assert.equal(denyResult.searchParams.has("code"), false);
@@ -259,7 +259,7 @@ test("denial, cancellation, expiry and account isolation never create a device",
     service.cancel(cancelled.id, verifier, undefined);
     assert.throws(() => service.decide(cancelled.id, f.user, true), status(409, "authorization_complete"));
     const approved = service.start(request(), undefined, "http://127.0.0.1:8765");
-    const code = new URL(service.decide(approved.id, f.user, true).redirect_url).searchParams.get("code")!;
+    const code = new URL(service.decide(approved.id, f.user, true).redirect_url!).searchParams.get("code")!;
     assert.throws(() => service.view(approved.id, other), status(404, "not_found"));
     service.cancel(approved.id, verifier, undefined);
     assert.throws(
@@ -267,7 +267,7 @@ test("denial, cancellation, expiry and account isolation never create a device",
       status(400, "invalid_grant"),
     );
     const expired = service.start(request(), undefined, "http://127.0.0.1:8765");
-    const expiredCode = new URL(service.decide(expired.id, f.user, true).redirect_url).searchParams.get(
+    const expiredCode = new URL(service.decide(expired.id, f.user, true).redirect_url!).searchParams.get(
       "code",
     )!;
     now = expired.expires_at;
@@ -356,6 +356,86 @@ test("authorization requests are bounded and initiating clients are rate limited
         .statusCode,
       429,
     );
+  } finally {
+    await f.dispose();
+  }
+});
+
+const remote = { name: "Test Linux", code_challenge: challenge, code_challenge_method: "S256" as const };
+
+test("remote consent shows affected connections and only the original browser can claim once", async () => {
+  const f = await fixture();
+  try {
+    const root = "/api/device-authorizations";
+    const start = (payload: object) => f.app.inject({ method: "POST", url: root + "/remote", payload });
+    assert.equal((await start({ ...remote, capabilities: ["shell"] })).statusCode, 422);
+    assert.equal((await start({ ...remote, redirect_uri: callback })).statusCode, 422);
+    const all = { mode: "all" as const, capabilities: ["browser" as const], overrides: [] };
+    f.store.createAgentConnection(f.user.id, "All browsers", all);
+    f.store.createAgentConnection(f.user.id, "Shell only", { ...all, capabilities: ["shell"] });
+    f.store.createAgentConnection(f.user.id, "Expired", all, 1);
+    const { id, authorization_url } = deviceAuthorizationStartSchema.parse((await start(remote)).json());
+    assert.equal(new URL(authorization_url).search, "?authorize=" + id);
+    const route = root + "/" + id;
+    const headers = { cookie: f.cookie };
+    const view = await f.app.inject({ url: route, headers });
+    assert.deepEqual(deviceAuthorizationViewSchema.parse(view.json()).remote, {
+      agent_connections: ["All browsers"],
+    });
+    assert.ok(!view.body.includes(challenge));
+    const decide = (expected_user_id: string) =>
+      f.app.inject({
+        method: "POST",
+        url: route + "/decision",
+        headers,
+        payload: { expected_user_id, approve: true },
+      });
+    assert.equal((await decide("other")).statusCode, 409);
+    assert.deepEqual((await decide(f.user.id)).json(), { redirect_url: null });
+    const poll = (code_verifier: string) =>
+      f.app.inject({ method: "POST", url: route + "/poll", payload: { code_verifier } });
+    assert.equal((await poll("b".repeat(43))).statusCode, 400);
+    assert.equal(f.store.devices(f.user.id).length, 0);
+    const result = await poll(verifier);
+    assert.match(String(result.headers["cache-control"]), /no-store/);
+    const { status: outcome, ...token } = result.json();
+    assert.equal(outcome, "approved");
+    const device = deviceAuthorizationTokenSchema.parse(token);
+    assert.deepEqual(device.capabilities, ["browser"]);
+    assert.equal(f.store.authenticateDevice(device.key)?.owner_id, f.user.id);
+    assert.equal((await poll(verifier)).statusCode, 409);
+    assert.equal(f.store.devices(f.user.id).length, 1);
+  } finally {
+    await f.dispose();
+  }
+});
+
+test("remote polling respects pending, cooldown, cancellation, denial, expiry and receiver type", async () => {
+  const f = await fixture();
+  let now = 100;
+  const service = new DeviceAuthorizations(f.store, () => now);
+  const start = () => service.startRemote(remote, "https://bridge.example").id;
+  try {
+    const first = start();
+    assert.equal(service.poll(first, verifier).status, "pending_approval");
+    assert.throws(() => service.poll(first, verifier), status(429, "rate_limited"));
+    const denied = start();
+    service.decide(denied, f.user, false);
+    assert.equal(service.poll(denied, verifier).status, "denied");
+    service.decide(first, f.user, true);
+    assert.throws(() => service.view(first, { id: "other", username: "other" }), status(404, "not_found"));
+    assert.throws(() => service.cancel(first, "b".repeat(43), undefined), status(400, "invalid_grant"));
+    service.cancel(first, verifier, undefined);
+    now += 2;
+    assert.equal(service.poll(first, verifier).status, "cancelled");
+    const local = service.start(request(), undefined, "https://bridge.example");
+    service.decide(local.id, f.user, true);
+    assert.throws(() => service.poll(local.id, verifier), status(400, "invalid_grant"));
+    const expired = start();
+    service.decide(expired, f.user, true);
+    now += 301;
+    assert.throws(() => service.poll(expired, verifier), status(410, "authorization_expired"));
+    assert.equal(f.store.devices(f.user.id).length, 0);
   } finally {
     await f.dispose();
   }

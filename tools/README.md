@@ -79,5 +79,7 @@ ABRIDGE_BROWSER_TEST_PYTHON=/absolute/path/to/.venv/bin/python \
 node --import tsx --test --test-name-pattern='packaged browser restores' apps/server/tests/identity.test.ts
 ```
 
+`node --import tsx tools/browser-reliability-live.ts --tabs-only` 验证默认后台标签，加 `--foreground-tabs` 验证前台标签。
+
 `npm run test:browser:reliability:live` 使用独立真实 Chrome 和自有页面验证通用输入与恢复。
 原生回归覆盖电脑执行、WebSocket/Shell 生命周期、共享契约、授权和原生更新器。`npm run test:desktop` 在 Apple Silicon macOS 构建完整 App，运行 `apps/desktop/tests/` 下的测试以及 `tools/tests/` 下的原生和安装器测试。macOS 上的 `npm run check` 也会构建完整 App 并运行全部测试。

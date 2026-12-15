@@ -215,7 +215,7 @@ macOS 窗口观察的 `keyboard_focus` 分别报告已确认的窗口和接收�
 
 导航加载超时会保留任务页并返回 `navigation_state=loading`。导航等待与后观察（含 debugger 初始化）共享 15 秒内部预算。后观察遇到导航竞态时，最多再做两次只读重试，额外预算不超过 2 秒。接下来可继续观察同一任务页，原点击或填充回执保持有效。
 
-自有任务页在后台打开。调试器每次新连接到该页时，会发送一次 `Emulation.setFocusEmulationEnabled`，`enabled` 为 `true`，并使用这次 attach 的原有时限。Chrome 官方说明：模拟时 `visibilityState` 可为 `visible`；切换前台标签时不保证触发 `visibilitychange`；不能假设等同于前台帧率。用户正在看的标签仍留在前台。同一次调试连接不重复发送。浏览器明确返回该方法不存在或不支持时，调试连接继续保留；观察超时、取消或调试会话断开仍走原来的失败清理并释放调试器。
+自有任务页默认在后台打开。启用 [`foreground_tabs`](deployment.md#有界面运行与宿主接入) 后，新建和导航任务页会切换到对应标签。调试器每次新连接到该页时，会发送一次 `Emulation.setFocusEmulationEnabled`，`enabled` 为 `true`，并使用这次 attach 的原有时限。Chrome 官方说明：模拟时 `visibilityState` 可为 `visible`；切换前台标签时不保证触发 `visibilitychange`；不能假设等同于前台帧率。焦点模拟不会切换活动标签。同一次调试连接不重复发送。浏览器明确返回该方法不存在或不支持时，调试连接继续保留；观察超时、取消或调试会话断开仍走原来的失败清理并释放调试器。
 
 动作后的等待计入现有预算，暂停、取消或关闭会话可以打断等待。动作已经投递时，结果会保留执行状态。后观察显示页面仍在加载时，继续观察同一目标。
 
@@ -263,7 +263,9 @@ macOS App 包含 AppKit 主程序、Swift 设备客户端、更新器、共享�
 
 公网 HTTP 由用户显式确认具体 Origin；共享协议包负责地址规范化和确认匹配。确认写入成功绑定的本机配置，连接恢复时再次校验，浏览器 PKCE 状态与回调校验保持不变。HTTP 风险确认不代替 Server Host/Origin 访问校验，OIDC 的公网 HTTP 另由部署管理员通过 `--allow-insecure-http` / `ABRIDGE_ALLOW_INSECURE_HTTP=true` 显式开启。
 
-独立 Linux 无头浏览器的安装器绑定后把前台 `run` 交给 systemd 用户服务，并启用 linger。平台代理通过受信的来宾通道启动已有浏览器绑定，进程随来宾环境的生命周期运行。[无头浏览器部署](deployment.md#无头-linux-浏览器客户端)
+独立 Linux 浏览器可使用[远程确认](deployment.md#无终端安装与远程确认)。客户端提交 S256 挑战，Server 复用设备授权的内存申请、管理台决策和凭据签发逻辑。用户同意后，只有持有原始随机证明的客户端能通过轮询领取一次普通浏览器凭据。回调授权仍校验回调地址、来源和授权码。Server 重启会使未完成的申请失效。
+
+独立 Linux 无头浏览器的安装器绑定后把前台 `run` 交给 systemd 用户服务，并启用 linger。CLI 管理自己启动的 Chromium。宿主也可使用发行包的 Python 适配组件准备扩展、绑定已有持久上下文和读取状态，浏览器生命周期和 Profile 锁归宿主。两条路径共用扩展和登记协议。[宿主接入](deployment.md#有界面运行与宿主接入) · [无头浏览器部署](deployment.md#无头-linux-浏览器客户端)
 
 macOS 的设备进程使用系统 URLSession 连接用户指定的 Server。HTTPS、WSS 和回环连接由使用系统默认 ATS 策略的 `abridge-desktop` 处理。经 Origin 确认的远端 HTTP 和 WS 由单独签名的 `abridge-desktop-http` 处理，只有这个进程包含 ATS 例外。绑定和启动时，设备进程在连接前复核所选传输方式。更新器也使用系统默认的 ATS 策略。
 

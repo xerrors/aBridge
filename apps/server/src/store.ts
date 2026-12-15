@@ -11,6 +11,7 @@ import {
   type DeviceMetadata,
   type ConnectionPolicy,
   type BrowserEnrollmentScope,
+  type BrowserInstallation,
   type ManagedBrowserBinding,
   type ManagedBrowserClaims,
   type ManagedBrowserProvision,
@@ -302,6 +303,25 @@ export class Store {
     this.run("INSERT INTO users VALUES(?,?,NULL,NULL,?)", id, username, nowSeconds());
     this.run("INSERT INTO external_identities VALUES(?,?,?)", issuer, subject, id);
     return { id, username };
+  }
+
+  /** Only a committed registration can request its host. Ordinary devices have no installation. */
+  browserInstallation(deviceId: string) {
+    return this.one<BrowserInstallation>(
+      `SELECT subject,issuer,client_id,installation_id,revision,'personal' AS scope FROM personal_browsers WHERE device_id=? AND key_issued=1
+       UNION ALL SELECT subject,issuer,client_id,installation_id,revision,'managed' FROM managed_browsers WHERE device_id=? AND key_issued=1`,
+      deviceId,
+      deviceId,
+    );
+  }
+
+  installationDevices(installationId: string) {
+    return this.all<{ device_id: string }>(
+      `SELECT device_id FROM personal_browsers WHERE installation_id=? AND key_issued=1
+       UNION ALL SELECT device_id FROM managed_browsers WHERE installation_id=? AND key_issued=1`,
+      installationId,
+      installationId,
+    );
   }
 
   managedBrowser(grant: BrowserEnrollmentIdentity): ManagedBrowser | undefined {
