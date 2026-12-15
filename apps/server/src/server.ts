@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
@@ -17,6 +18,7 @@ import {
   deviceHelloSchema,
   deviceRenameSchema,
   browserHelloSchema,
+  browserHostActivitySchema,
   deviceAuthorizationRequestSchema,
   remoteBrowserAuthorizationSchema,
   remoteBrowserPollSchema,
@@ -57,6 +59,8 @@ export interface ServerConfig {
   adminToken?: string;
   resetAdminToken?: boolean;
   identity?: IdentityConfig;
+  browserHostUrl?: string;
+  browserHostToken?: string;
 }
 const browserOrigin = /^chrome-extension:\/\/[a-p]{32}$/;
 const loopback = (host: string) => ["127.0.0.1", "localhost", "::1", "[::1]"].includes(host);
@@ -81,7 +85,7 @@ const cookie = (request: FastifyRequest, name = "abridge_session"): string =>
     .find((part) => part.startsWith(name + "="))
     ?.slice(name.length + 1) ?? "";
 const publicAgentConnection = (agentConnection: AgentConnection): AgentConnectionView => {
-  const { token_digest: _, owner_id: __, ...visible } = agentConnection;
+  const { token_digest: _, owner_id: __, hostContext: ___, ...visible } = agentConnection;
   return {
     ...visible,
     authentication: agentConnection.token_digest === null ? "platform" : "key",
@@ -117,6 +121,23 @@ export async function createServer(config: ServerConfig) {
   }
   // 配置在打开持久状态前校验，错误不占用数据库锁。
   validateIdentityConfig(config.identity ?? {}, publicOrigin?.origin);
+  const { browserHostUrl, browserHostToken } = config;
+  if (browserHostUrl || browserHostToken) {
+    const url = new URL(browserHostUrl || "");
+    if (
+      !/^https?:$/.test(url.protocol) ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      url.search ||
+      !browserHostToken ||
+      !/^[A-Za-z0-9_-]{32,256}$/.test(browserHostToken) ||
+      !config.identity?.delegationEnabled
+    )
+      throw new Error(
+        "Browser hosting requires a trusted HTTP(S) callback, a dedicated token and delegation",
+      );
+  }
   const release = acquireInstanceLock(config.dbPath);
   let store: Store;
   let admin: AdminAuth;
@@ -135,7 +156,38 @@ export async function createServer(config: ServerConfig) {
   }
   const identity = new Identity(config.identity ?? {}, publicOrigin?.origin, store);
   const authorizations = new DeviceAuthorizations(store);
-  const control = new ControlService(store),
+  const control = new ControlService(
+      store,
+      undefined,
+      undefined,
+      browserHostUrl
+        ? async (request, signal) => {
+            if (
+              !publicOrigin ||
+              request.issuer !== config.identity?.issuer ||
+              request.client_id !== config.identity.clientId ||
+              (request.scope === "managed" && !identity.managedBrowserEnabled)
+            )
+              throw new BridgeError("forbidden", "Browser installation belongs to another host", 403);
+            const timeout = AbortSignal.timeout(60000);
+            try {
+              const response = await fetch(browserHostUrl, {
+                method: "POST",
+                redirect: "error",
+                signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+                headers: { "content-type": "application/json", authorization: "Bearer " + browserHostToken },
+                body: JSON.stringify({ ...request, browser_origin: publicOrigin.origin }),
+              });
+              await response.body?.cancel();
+              if (response.status === 204) return true;
+              if (response.status === 423) return false;
+            } catch {
+              signal?.throwIfAborted();
+            }
+            throw new BridgeError("device_offline", "Browser host could not prepare this installation", 503);
+          }
+        : undefined,
+    ),
     app = Fastify({ bodyLimit: 2 * 1024 * 1024, logger: false, trustProxy: false });
   const attempts = new Map<string, { count: number; expires: number }>();
   const allowedHosts = new Set(config.allowedHosts ?? []),
@@ -267,7 +319,11 @@ export async function createServer(config: ServerConfig) {
       reply.header("cache-control", "no-store");
   });
   await app.register(websocket, { options: { maxPayload: MAX_MESSAGE_BYTES } });
-  app.get("/health", async () => ({ status: "ok", version: VERSION }));
+  app.get("/health", async () => ({
+    status: "ok",
+    version: VERSION,
+    ...(browserHostToken && { browser_host: true }),
+  }));
   app.post("/api/admin/session", async (request, reply) => {
     if (!admin.acceptsToken(bearer(request))) {
       rateLimit(request, "admin", 10);
@@ -547,6 +603,18 @@ export async function createServer(config: ServerConfig) {
       request.headers.origin,
     );
   });
+  if (browserHostToken)
+    app.post("/api/browser-host/activity", async (request, reply) => {
+      const supplied = Buffer.from(bearer(request));
+      if (
+        supplied.length !== browserHostToken.length ||
+        !timingSafeEqual(supplied, Buffer.from(browserHostToken))
+      )
+        throw new BridgeError("unauthorized", "Host authentication required", 401);
+      const { installation_id } = browserHostActivitySchema.parse(request.body);
+      reply.header("Cache-Control", "no-store");
+      return { busy: control.installationBusy(installation_id) };
+    });
   function browserBindingView(
     row: NonNullable<ReturnType<Store["managedBrowser"]> | ReturnType<Store["personalBrowser"]>>,
   ) {

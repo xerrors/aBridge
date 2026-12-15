@@ -31,6 +31,21 @@ export const personalBrowserProvisionSchema = managedBrowserProvisionSchema.exte
 export type BrowserEnrollmentScope = "managed" | "personal";
 export type ManagedBrowserClaims = z.infer<typeof managedBrowserClaimsSchema>;
 export type ManagedBrowserBinding = z.infer<typeof managedBrowserBindingSchema>;
+export type BrowserInstallation = ManagedBrowserBinding & {
+  subject: string;
+  scope: BrowserEnrollmentScope;
+  issuer: string;
+  client_id: string;
+};
+export type BrowserHostRequest = BrowserInstallation & {
+  browser_origin: string;
+  online: boolean;
+  device_id: string;
+  host_context?: string;
+  delegated: boolean;
+  verify_only?: boolean;
+};
+export const browserHostActivitySchema = managedBrowserBindingSchema.pick({ installation_id: true }).strict();
 export type ManagedBrowserProvision = z.infer<typeof managedBrowserProvisionSchema>;
 export type PersonalBrowserProvision = z.infer<typeof personalBrowserProvisionSchema>;
 export const managedBrowserRedeemSchema = z.strictObject({

@@ -86,6 +86,8 @@ export async function serverMain(args = process.argv.slice(2)): Promise<void> {
       delegationEnabled: process.env.ABRIDGE_DELEGATION_ENABLED === "true",
       managedBrowserEnabled: process.env.ABRIDGE_MANAGED_BROWSER_ENABLED === "true",
     },
+    browserHostUrl: process.env.ABRIDGE_BROWSER_HOST_URL || undefined,
+    browserHostToken: process.env.ABRIDGE_BROWSER_HOST_TOKEN || undefined,
     adminToken: process.env.ABRIDGE_ADMIN_TOKEN,
     resetAdminToken: values["reset-admin-token"],
     host: values.host ?? process.env.ABRIDGE_HOST ?? "127.0.0.1",

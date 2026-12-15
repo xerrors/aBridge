@@ -27,6 +27,8 @@ async function fixture(
     managedBrowserEnabled?: boolean;
     allowInsecureHttp?: boolean;
     publicOrigin?: string;
+    browserHostUrl?: string;
+    browserHostToken?: string;
     liveBrowser?: boolean;
     httpIssuer?: boolean;
   } = {},
@@ -132,6 +134,8 @@ async function fixture(
   };
   const serverConfig = {
     dbPath: join(dir, "server.db"),
+    browserHostUrl: options.browserHostUrl,
+    browserHostToken: options.browserHostToken,
     publicOrigin: origin,
     identity: config,
     port: options.liveBrowser ? Number(new URL(origin).port) : 0,
@@ -1732,3 +1736,216 @@ test("opted-in public HTTP callback supports HTTPS and HTTP issuers without weak
     }
   }
 });
+
+test(
+  "a host sees pending opens and all live sessions, with authorization before each attempt",
+  { timeout: 15000 },
+  async (t) => {
+    const host = Fastify();
+    const token = "fixture-".repeat(5);
+    let notified!: () => void, resume!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notified = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const requests: unknown[] = [];
+    let response = 204;
+    let onAttempt: (() => void | Promise<void>) | undefined;
+    host.post("/prepare", async (request, reply) => {
+      assert.equal(request.headers.authorization, "Bearer " + token);
+      requests.push(request.body);
+      notified();
+      await hold;
+      const status = response;
+      await onAttempt?.();
+      return reply.code(status).send();
+    });
+    const url = await host.listen({ host: "127.0.0.1", port: 0 });
+    const f = await fixture({
+      managedBrowserEnabled: true,
+      browserHostUrl: url + "/prepare",
+      browserHostToken: token,
+    });
+    const activity = async (installation_id = "cube-install", credential = token) =>
+      fetch(f.serverUrl + "/api/browser-host/activity", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer " + credential },
+        body: JSON.stringify({ installation_id }),
+      });
+    const busy = async (expected: boolean) =>
+      assert.deepEqual(await (await activity()).json(), { busy: expected });
+    try {
+      const b = await (await f.personalBrowserRequest("provision")).json();
+      const key = (await (await f.redeemBrowser(b.device_id, b.bootstrap_token)).json()).key;
+      const { control, store } = f.server;
+      let onProbe: (() => void) | undefined;
+      const attach = (key: string) =>
+        control.attachConnection(
+          key,
+          "browser",
+          { capabilities: { browser: true } },
+          {
+            async send() {},
+            async close() {},
+            async probe() {
+              onProbe?.();
+              return true;
+            },
+          },
+        );
+      const ticket = await attach(key);
+      const owner = store.device(b.device_id)!.owner_id;
+      const direct = store.createAgentConnection(owner, "direct", {
+        mode: "selected",
+        devices: [{ device_id: b.device_id, capabilities: ["browser"] }],
+      });
+      const restricted = store.createAgentConnection(owner, "other", { mode: "selected", devices: [] });
+      const open = async (key?: string) =>
+        f.toolResult<{ id: string; error?: { code: string } }>(
+          await f.mcp("session_open", { device_id: b.device_id, capabilities: ["browser"] }, key),
+        );
+      assert.equal((await activity("cube-install", "invalid")).status, 401);
+      await busy(false);
+      await f.mcp("devices_list");
+      assert.equal((await open(restricted.key)).error?.code, "not_found");
+      assert.equal(requests.length, 0);
+      const pending = open(direct.key);
+      await started;
+      await busy(true);
+      assert.deepEqual(await (await activity("elsewhere")).json(), { busy: false });
+      assert.equal(store.sessions(b.device_id).length, 0);
+      resume();
+      const first = await pending;
+      assert.ok(first.id);
+      const delegated = await f.token("user-a", { host_context: "opaque" });
+      const second = await open(delegated);
+      assert.ok(second.id);
+      assert.deepEqual(requests[0], {
+        issuer: f.issuer,
+        client_id: "abridge",
+        scope: "personal",
+        subject: "user-a",
+        installation_id: "cube-install",
+        browser_origin: "http://127.0.0.1:43219",
+        online: true,
+        revision: b.revision,
+        device_id: b.device_id,
+        delegated: false,
+      });
+      assert.deepEqual(requests[1], { ...(requests[0] as object), verify_only: true });
+      assert.equal((requests[2] as { host_context: string }).host_context, "opaque");
+      assert.deepEqual(requests[3], { ...(requests[2] as object), verify_only: true });
+      await f.mcp("session_close", { session_id: second.id });
+      await busy(true);
+      // A server deadline settles the caller's result, but does not confirm that the device stopped.
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const delayed = control.execute(direct.agentConnection, first.id, "browser_read", {});
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      t.mock.timers.tick(30001);
+      const timeout = await delayed;
+      t.mock.timers.reset();
+      assert.equal(timeout.error?.code, "result_timeout");
+      const operation = await control.execute(
+        direct.agentConnection,
+        first.id,
+        "browser_read",
+        { selector: "main" },
+        undefined,
+        false,
+      );
+      await f.mcp("session_close", { session_id: first.id }, direct.key);
+      assert.equal(store.sessions(b.device_id).length, 0);
+      await busy(true);
+      await control.receive(ticket, {
+        type: "result",
+        connection_epoch: ticket.epoch,
+        operation_id: operation.operation_id,
+        status: "cancelled",
+      });
+      await busy(true);
+      await control.receive(ticket, {
+        type: "result",
+        connection_epoch: ticket.epoch,
+        operation_id: timeout.operation_id,
+        status: "cancelled",
+      });
+      assert.equal(
+        control.operationStatus(direct.agentConnection, timeout.operation_id).status,
+        "outcome_unknown",
+      );
+      await busy(false);
+      response = 503;
+      assert.equal((await open()).error?.code, "device_offline");
+      await busy(false);
+      requests.length = 0;
+      response = 423;
+      // Losing permission during the host wait must not issue another wake request.
+      const revoked = store.createAgentConnection(owner, "revoked", {
+        mode: "selected",
+        devices: [{ device_id: b.device_id, capabilities: ["browser"] }],
+      });
+      onAttempt = () => store.revokeAgentConnection(revoked.agentConnection.id);
+      assert.equal((await open(revoked.key)).error?.code, "unauthorized");
+      assert.equal(requests.length, 1);
+      await busy(false);
+
+      // Even a probe of the existing connection can outlive an external grant.
+      response = 204;
+      onAttempt = undefined;
+      onProbe = () => {
+        response = 403;
+      };
+      assert.equal((await open(delegated)).error?.code, "device_offline");
+      assert.equal(store.sessions(b.device_id).length, 0);
+      await busy(false);
+      onProbe = undefined;
+
+      // An owner stop that completes during final host verification must win.
+      response = 204;
+      onAttempt = async () => {
+        if ((requests.at(-1) as { verify_only?: boolean }).verify_only) await control.stopDevice(b.device_id);
+      };
+      assert.equal((await open(direct.key)).error?.code, "device_busy");
+      assert.equal(store.sessions(b.device_id).length, 0);
+      await busy(false);
+
+      // Authorization can be withdrawn while the device is still reconnecting.
+      control.dropConnection(ticket);
+      response = 204;
+      const prepared = Promise.withResolvers<void>();
+      onAttempt = () => prepared.resolve();
+      const waiting = open(delegated);
+      await prepared.promise;
+      response = 403;
+      await attach(key);
+      assert.equal((await waiting).error?.code, "device_offline");
+      assert.equal((requests.at(-1) as { verify_only?: boolean }).verify_only, true);
+      assert.equal(store.sessions(b.device_id).length, 0);
+      await busy(false);
+
+      // The host completed successfully, but a rotation invalidated the original installation.
+      response = 204;
+      requests.length = 0;
+      let rotated!: string;
+      onAttempt = () => {
+        rotated = store.rotateDeviceCredentials(b.device_id);
+      };
+      assert.equal((await open(direct.key)).error?.code, "device_offline");
+      assert.equal(store.sessions(b.device_id).length, 0);
+      assert.equal(requests.length, 1);
+      onAttempt = undefined;
+      // The new credential can connect outside the original host without waking it.
+      await attach(rotated);
+      const other = await open(direct.key);
+      assert.ok(other.id);
+      assert.equal(requests.length, 1);
+      await busy(false);
+    } finally {
+      resume();
+      await f.close();
+      await host.close();
+    }
+  },
+);

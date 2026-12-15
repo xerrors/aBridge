@@ -269,7 +269,7 @@ def published_binding(status: dict) -> dict:
     }
 
 
-def _snapshot(binding, running: bool, connected=False, active=False) -> dict:
+def _snapshot(binding, running: bool, connected=False) -> dict:
     revoked = bool(binding and binding.get("revoked"))
     if revoked:
         binding = None
@@ -279,12 +279,11 @@ def _snapshot(binding, running: bool, connected=False, active=False) -> dict:
         "running": running,
         "bound": bool(binding),
         "connected": connected,
-        "active": connected and active,
     }
 
 
 def status(context, home: Path) -> dict:
-    """读取现有绑定和会话占用，不发起授权或修改本地记录。"""
+    """读取现有绑定和扩展连接状态，不发起授权或修改本地记录。"""
     with connection_page(context) as page:
         return _read_status(page, home)
 
@@ -295,7 +294,7 @@ def _read_status(page, home: Path) -> dict:
     if state.get("replacement_pending"):
         return _snapshot(binding, True)
     if state.get("authorizing"):
-        return _snapshot(binding, True, state.get("connected") is True, state.get("active") is True)
+        return _snapshot(binding, True, state.get("connected") is True)
     if state.get("revoked"):
         return {**_snapshot(None, True), "revoked": True}
     if not state.get("configured"):
@@ -306,7 +305,7 @@ def _read_status(page, home: Path) -> dict:
     elif not _replaces_revoked(binding, current):
         _check_binding(binding, current)
     return {
-        **_snapshot(current, True, state.get("connected") is True, state.get("active") is True),
+        **_snapshot(current, True, state.get("connected") is True),
         "paused": state.get("paused") is True,
     }
 

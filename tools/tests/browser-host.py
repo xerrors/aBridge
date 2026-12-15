@@ -41,7 +41,7 @@ with TemporaryDirectory() as directory, sync_playwright() as playwright:
             raise AssertionError("missing registration not reported")
         state = bridge.activate(context, home, handoff)
         assert state["device_id"] == handoff["device_id"] and state["connected"]
-        assert not state["active"] and not state["paused"]
+        assert "active" not in state and not state["paused"]
         try:
             bridge.activate(context, home, {**handoff, "device_id": "different-device"})
         except bridge.BindingConflict:

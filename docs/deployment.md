@@ -251,7 +251,7 @@ python3 -m venv .venv
 .venv/bin/python -I ./abridge-client-browser run
 ```
 
-手动运行 `bind` 时同样会提醒远端 HTTP 的风险。无人值守的 `bind --stdin` 可经私有输入管道读取 Key，并用 `--allow-http` 确认所填远端地址。回环 HTTP 可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态。JSON 的 `active` 为 `true` 时，当前已连接设备至少有一个尚未过期的控制会话。即使尚未派发操作，打开会话也会占用设备。状态读取不续租，连接中断或最后一个会话关闭、到期后，占用失效。手动安装可以将前台 `run` 交给现有进程管理器。重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
+手动运行 `bind` 时同样会提醒远端 HTTP 的风险。无人值守的 `bind --stdin` 可经私有输入管道读取 Key，并用 `--allow-http` 确认所填远端地址。回环 HTTP 可直接用于开发验收。运行账户可以用 `status` 查看本地绑定状态。状态读取不续租。手动安装可以将前台 `run` 交给现有进程管理器。重启沿用 `~/.local/state/abridge-client-browser` 中的 Profile。需要修改存储位置时为该账户设置 `ABRIDGE_BROWSER_HOME`，使用权限 0700 的目录。
 
 ### 无终端安装与远程确认
 
@@ -303,7 +303,7 @@ profile_dir = "/data/chromium"
 
 默认使用配套 Chromium。自选版本须支持加载未打包扩展。`profile_dir` 指 Chromium 用户数据根目录，默认是状态目录下的 `profile`。每个实例独占一套状态目录和用户数据目录。保留原有目录可延续登录状态。密钥和票据不能写入配置文件。
 
-`status` 中的 `running` 表示实例运行，`headed` 表示有界面模式，`bound` 表示存在绑定，`connected` 表示扩展已连接，`active` 表示有控制会话占用。设备在线不代表当前 Agent 已获授权。
+`status` 中的 `running` 表示实例运行，`headed` 表示有界面模式，`bound` 表示存在绑定，`connected` 表示扩展已连接。设备在线不代表当前 Agent 已获授权。
 
 宿主已有启动器时，可校验发行包旁的 `.sha256`，将解包目录加入 Python 模块搜索路径。包内 `adapter_api` 文件和模块常量均为 `1`。以下示例使用 Playwright 同步接口，`playwright` 为已启动的 Playwright 实例，`handoff` 为平台交接数据。
 
@@ -322,7 +322,7 @@ state = bridge.activate(context, home, handoff)
 state = bridge.status(context, home)
 ```
 
-宿主负责 Profile 锁、窗口和进程。启动前准备扩展，激活与查询使用同一个持久上下文。可信来源由宿主配置。远端 HTTP 须在准备时显式传入 `allow_http=True`，交接中也须确认该来源。来源、设备或版本冲突会抛出 `BindingConflict`，预期绑定缺失会抛出 `BindingMissing`。网络、超时和浏览器错误由宿主处理。适配组件不会关闭或重启浏览器。查询不登记设备、不续租。绑定稳定时，`connected` 表示扩展在线，`active` 表示存在有效控制会话，`paused` 表示用户暂停了访问。重连使用原 Profile 和原登记，不解除暂停。
+宿主负责 Profile 锁、窗口和进程。启动前准备扩展，激活与查询使用同一个持久上下文。可信来源由宿主配置。远端 HTTP 须在准备时显式传入 `allow_http=True`，交接中也须确认该来源。来源、设备或版本冲突会抛出 `BindingConflict`，预期绑定缺失会抛出 `BindingMissing`。网络、超时和浏览器错误由宿主处理。适配组件不会关闭或重启浏览器。查询不登记设备、不续租。控制会话占用由 [Server 宿主接口](#可选浏览器宿主协调)报告。绑定稳定时，`connected` 表示扩展在线，`paused` 表示用户暂停了访问。重连使用原 Profile 和原登记，不解除暂停。
 
 ### 可选平台托管浏览器
 
@@ -341,6 +341,17 @@ Server 启用平台委托并设置 `ABRIDGE_MANAGED_BROWSER_ENABLED=true` 后，
 在管理台为个人浏览器重新生成凭据时，当前安装需要重新连接。管理台签发的 Device Key 可以照常绑定，直到用户在平台重新连接并兑换新凭据。
 
 标准 SQLite schema 6 数据库可以直接启用托管浏览器。已有旧试用登记时，部署方先备份，再在隔离副本中转换该表。
+
+### 可选浏览器宿主协调
+
+客户端 `status` 不再提供 `active`。依赖该字段的宿主须与 Server 一起切换到以下接口。
+
+需要在会话期间保持运行环境时，部署者可同时设置 `ABRIDGE_BROWSER_HOST_URL` 和 `ABRIDGE_BROWSER_HOST_TOKEN`。前者是受信的完整 HTTP(S) 回调地址，后者是独立生成的 32 至 256 位 Base64URL 字符串。限定私有网络访问，跨主机使用 HTTPS。启用后 `/health` 返回 `browser_host: true`。未配置时沿用普通浏览器流程。
+
+- 所有授权入口打开已兑换凭据的个人或托管浏览器时，Server 先登记正在打开的请求，再以 Bearer 宿主凭据 POST 回调。请求包含 `issuer`、`client_id`、`subject`、`scope`、`installation_id`、`revision`、`device_id`、`browser_origin`、`online`、`delegated`，以及平台签名委托提供的可选不透明字符串 `host_context`。普通设备不回调。宿主须核验公开来源和原安装。`online` 只用于跳过不必要的客户端查询，在线复用仍须与休眠互斥并登记检查。回调只应恢复已登记的原实例，不应分发密钥或新建设备。
+- 宿主就绪返回 204。如果准备期间遇到其他操作占用，宿主返回 423，Server 复核授权后最多重试两次。此时环境可能已唤醒，重复准备必须复用原安装。其他响应、重定向或单次等待超过 60 秒均停止打开。成功后仍需通过设备连接与会话授权检查。即使复用在线连接，Server 也会在建会话前用同一回调发送 `verify_only: true`，宿主只复核原实例和当前授权，返回 204 才允许继续。设备所有者停止任务时，同时取消尚未完成的会话打开请求。
+- 宿主在与恢复操作相同的互斥范围内，用同一 Bearer 凭据向 `POST /api/browser-host/activity` 提交 `{"installation_id":"…"}`。仅当返回 `{"busy":false}` 才能暂停，且要保持互斥直到暂停完成。正在打开的请求、活跃会话和未完成的操作都会阻止暂停。端点不返回设备、会话或用户信息。
+- 关闭新登记后，保留宿主配置直到撤销或迁出所有现有设备。服务重启后，客户端需重新建立控制会话。
 
 ## 数据与更新
 

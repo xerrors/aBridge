@@ -78,7 +78,6 @@ test("browser code shares session state, forwards steps, deduplicates and yields
         version: "0.4.4",
         paused: false,
         instance_id: "code-browser",
-        browser_activity: true,
         device_key: device.key,
         capabilities: { browser: true, screen: false, input: false, shell: false, files: false },
       }),
@@ -338,15 +337,10 @@ test("browser code shares session state, forwards steps, deduplicates and yields
       0.03,
     );
     assert.notEqual(stillRunning.status, "executed", "Device receipts cannot finish a server-owned runtime");
-    // The pending server-owned parent renews occupancy without waiting for the next heartbeat.
+    // A pending server-owned operation renews the session even without a device heartbeat.
     server.store.renewSession(session.id, Date.now() / 1000 + 10);
-    const heartbeat = nextFrame("heartbeat_ack");
-    socket.send(JSON.stringify({ type: "heartbeat", connection_epoch: epoch }));
-    assert.ok(Number((await heartbeat).browser_activity_seconds) <= 10);
-    const activity = nextFrame("browser_activity");
     await server.control.tick();
-    const renewed = await activity;
-    assert.ok(Number(renewed.browser_activity_seconds) > 290, JSON.stringify(renewed));
+    assert.ok(server.store.session(session.id)!.lease_until > Date.now() / 1000 + 290);
     await server.control.cancelOperation(agentConnection.agentConnection, held.operation_id);
     const cancelled = await server.control.execute(
       agentConnection.agentConnection,
