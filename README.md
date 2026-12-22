@@ -2,7 +2,7 @@
 
 **自托管的 MCP 服务，让 Agent 在你授权的设备和浏览器中执行任务。**
 
-[快速开始](#快速开始) · [选择客户端](#选择客户端) · [评测与验证](#评测与验证) · [Yuxi 集成](#与-yuxi-一起使用) · [开发与文档](#开发与文档) · [下载](https://github.com/xerrors/aBridge/releases/latest)
+[快速开始](#快速开始) · [选择客户端](#选择客户端) · [Android 演示](#android-图文发布演示) · [评测与验证](#评测与验证) · [Yuxi 集成](#与-yuxi-一起使用) · [开发与文档](#开发与文档) · [下载](https://github.com/xerrors/aBridge/releases/latest)
 
 在自己的机器上运行 aBridge Server，再把要用的设备接进来。你可以为每个 Agent 单独指定设备、能力和有效期。
 
@@ -15,6 +15,14 @@
 | 查看 Windows 桌面、操作前台应用或处理文件 | **[Windows 客户端预览](docs/windows-client.md)** · 截图、前台键鼠、Shell、UTF-8 文件 | Windows 10/11 x64，未签名便携 ZIP |
 | 在开发机或服务器上执行 Shell、读写文件    | **Linux CLI** · Shell、UTF-8 文件，支持 systemd 后台运行                             | Linux amd64 / arm64               |
 | 操作 Android 应用、读写授权目录           | **Android App** · 屏幕、点按、滑动、文本输入和目录读写                               | Android 11+                       |
+
+## Android 图文发布演示
+
+Pi 使用 DeepSeek，通过 aBridge MCP 操作 Android。它下载两张配图，在离线测试 App「小蓝书」中按顺序选图、填写标题和正文，将帖子发布到本机，再打开帖子核对标题、正文和图片顺序。
+
+[![Android 图文发布演示封面](docs/assets/android-xiaolanshu-publish.jpg)](https://xerrors.github.io/aBridge/demos/android-xiaolanshu-publish.mp4)
+
+[观看演示（1 分 46 秒，无声）](https://xerrors.github.io/aBridge/demos/android-xiaolanshu-publish.mp4) · [下载 MP4](docs/public/demos/android-xiaolanshu-publish.mp4?raw=true)
 
 ## 工作方式
 
