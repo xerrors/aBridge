@@ -1,35 +1,46 @@
-# aBridge
+<h1 align="center">
+  <img src="docs/assets/brand/bridge.svg" width="44" alt="" valign="middle">
+  aBridge
+</h1>
 
-**aBridge 是自托管的 MCP 服务，让 Codex、Pi 等 Agent 操作你授权的浏览器、手机和电脑。**
+<p align="center">自托管的 MCP 服务，让 Codex、Pi 等 Agent 操作你授权的浏览器、手机和电脑。</p>
 
-[快速开始](#快速开始) · [演示](#android-图文发布演示) · [客户端](#选择客户端) · [评测](#评测与验证) · [文档](#开发与文档) · [下载](https://github.com/xerrors/aBridge/releases/latest)
+<p align="center">
+  <a href="https://github.com/xerrors/aBridge/releases/latest"><img src="https://img.shields.io/github/v/release/xerrors/aBridge?label=Release&amp;color=0066DD" alt="最新版本"></a>
+  <a href="https://github.com/xerrors/aBridge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/xerrors/aBridge/ci.yml?branch=main&amp;label=CI&amp;color=0066DD" alt="主分支 CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-0066DD" alt="Apache 2.0 许可证"></a>
+</p>
 
-让 Agent 在你已登录的 Chrome 里查资料或填表，在 Android 上操作 App，在 Mac 或 Windows 上操作桌面应用，也可以在 Linux 服务器上运行命令、读写文件。
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#android-图文发布演示">演示</a> ·
+  <a href="#选择客户端">客户端</a> ·
+  <a href="#评测与验证">评测</a> ·
+  <a href="#开发与文档">文档</a>
+</p>
 
-你可以为每个 Agent 单独选择允许访问的设备、可用能力和有效期，也可以在设备本机随时暂停访问。
+## 工作方式
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/assets/architecture-mobile.svg">
+  <img src="docs/assets/architecture.svg" alt="Agent 通过 MCP 连接自托管的 aBridge Server，浏览器和各操作系统客户端分别通过 WebSocket 连接 Server。" width="100%">
+</picture>
+
+Agent 通过 MCP 连接你部署的 Server，各客户端独立注册并连入。你可以为每个 Agent 指定设备、能力和有效期，也可以在设备本机暂停访问。
 
 ## Android 图文发布演示
 
-Pi 使用 DeepSeek，通过 aBridge 操作 Android。它先下载两张配图，再在离线测试 App「小蓝书」中按顺序选图、填写标题和正文。帖子仅发布到本机，随后 Pi 重新打开帖子，核对标题、正文和图片顺序。
+Pi 使用 DeepSeek 通过 aBridge 操作 Android。它下载配图，在离线测试 App「小蓝书」按顺序选图、填写标题和正文，仅发布到本机，再重新打开帖子核对内容与图片顺序。
 
-[![Android 图文发布演示封面](docs/assets/android-xiaolanshu-publish.jpg)](https://xerrors.github.io/aBridge/demos/android-xiaolanshu-publish.mp4)
+<a href="https://xerrors.github.io/aBridge/demos/android-xiaolanshu-publish.mp4">
+  <img src="docs/assets/android-xiaolanshu-publish.jpg" alt="Android 图文发布演示封面" width="100%">
+</a>
 
 [观看演示（1 分 46 秒，无声）](https://xerrors.github.io/aBridge/demos/android-xiaolanshu-publish.mp4) · [下载 MP4](docs/public/demos/android-xiaolanshu-publish.mp4?raw=true)
 
-## 选择客户端
-
-| 客户端                                                                                                                                                                                                                                                                                                                 | 用途                                                         | 环境                               |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------- |
-| [Chrome 扩展](https://chromewebstore.google.com/detail/abridge-for-browser/jbkhngckehhhhkbgpjlifbbchhbeodjc)                                                                                                                                                                                                           | 沿用所选 Chrome Profile 的网站登录状态，在网页上查资料、填表 | Chrome 116+                        |
-| [无头 Linux 浏览器](docs/deployment.md#无头-linux-浏览器客户端)                                                                                                                                                                                                                                                        | 在服务器上用独立 Chromium Profile 操作网页                   | 自动安装支持 Ubuntu / Debian amd64 |
-| [Android App](apps/android/README.md)                                                                                                                                                                                                                                                                                  | 查看屏幕、操作 App、读写授权目录                             | Android 11+                        |
-| macOS App（[下载](https://github.com/xerrors/aBridge/releases/download/v0.5.7/aBridge-0.5.7-macos-arm64-unsigned.zip) · [安装](docs/deployment.md#macos-app)）                                                                                                                                                         | 操作桌面应用、运行 Shell、读写 UTF-8 文件                    | Apple Silicon，macOS 14+           |
-| [Windows 客户端预览](docs/windows-client.md#下载与安装)                                                                                                                                                                                                                                                                | 操作前台应用、运行 Shell、读写 UTF-8 文件                    | Windows 10/11 x64，未签名便携 ZIP  |
-| Linux CLI（[amd64](https://github.com/xerrors/aBridge/releases/download/v0.5.7/abridge-client-0.5.7-x86_64-unknown-linux-musl.tar.gz) · [arm64](https://github.com/xerrors/aBridge/releases/download/v0.5.7/abridge-client-0.5.7-aarch64-unknown-linux-musl.tar.gz) · [安装](apps/linux-client/README.md#安装与绑定)） | 在开发机或服务器上运行 Shell、读写 UTF-8 文件                | Linux amd64 / arm64                |
-
 ## 快速开始
 
-在同一台电脑上，用 Codex CLI 连接 Chrome，读取一次网页标题。准备 Chrome 116+、已登录的 Codex CLI，以及带 npm 的 Node.js（推荐 24）。[安装 Codex CLI](https://developers.openai.com/codex/cli/)
+在同一台电脑上，用 Codex CLI 连接 Chrome 并读取网页标题。需要 Chrome 116+、已登录的 Codex CLI，以及带 npm 的 Node.js（推荐 24）。[安装 Codex CLI](https://developers.openai.com/codex/cli/)
 
 ### 1. 启动 Server 并创建账户
 
@@ -126,6 +137,17 @@ codex
 
 </details>
 
+## 选择客户端
+
+| 客户端                                                                                                                                                                                                                                                                                                                 | 用途                                                         | 环境                               |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------- |
+| [Chrome 扩展](https://chromewebstore.google.com/detail/abridge-for-browser/jbkhngckehhhhkbgpjlifbbchhbeodjc)                                                                                                                                                                                                           | 沿用所选 Chrome Profile 的网站登录状态，在网页上查资料、填表 | Chrome 116+                        |
+| [无头 Linux 浏览器](docs/deployment.md#无头-linux-浏览器客户端)                                                                                                                                                                                                                                                        | 在服务器上用独立 Chromium Profile 操作网页                   | 自动安装支持 Ubuntu / Debian amd64 |
+| [Android App](apps/android/README.md)                                                                                                                                                                                                                                                                                  | 查看屏幕、操作 App、读写授权目录                             | Android 11+                        |
+| macOS App（[下载](https://github.com/xerrors/aBridge/releases/download/v0.5.7/aBridge-0.5.7-macos-arm64-unsigned.zip) · [安装](docs/deployment.md#macos-app)）                                                                                                                                                         | 操作桌面应用、运行 Shell、读写 UTF-8 文件                    | Apple Silicon，macOS 14+           |
+| [Windows 客户端预览](docs/windows-client.md#下载与安装)                                                                                                                                                                                                                                                                | 操作前台应用、运行 Shell、读写 UTF-8 文件                    | Windows 10/11 x64，未签名便携 ZIP  |
+| Linux CLI（[amd64](https://github.com/xerrors/aBridge/releases/download/v0.5.7/abridge-client-0.5.7-x86_64-unknown-linux-musl.tar.gz) · [arm64](https://github.com/xerrors/aBridge/releases/download/v0.5.7/abridge-client-0.5.7-aarch64-unknown-linux-musl.tar.gz) · [安装](apps/linux-client/README.md#安装与绑定)） | 在开发机或服务器上运行 Shell、读写 UTF-8 文件                | Linux amd64 / arm64                |
+
 ### 连接 Android 或其他设备
 
 跨机器使用时，按部署文档将 Server 配置到设备和 Agent 均能访问的地址。手机上的 `127.0.0.1` 指向手机自身。[反向代理与网络](docs/deployment.md#反向代理与网络)
@@ -134,13 +156,7 @@ codex
 2. 在手机里填写可访问的 Server 地址，点击「扫码填写 Device Key」并扫描管理台二维码。扫码只填入 Key，核对地址后点击「绑定设备」。
 3. 在系统设置开启 aBridge 无障碍服务。回到 App 选择所需能力，点击「允许 Agent 操作」。设备上线后，在管理台的 Agent 连接中授权该设备和所需能力。
 
-其他设备按各自的安装指引连接，上线后同样在管理台为 Agent 授予所需能力。[选择客户端](#选择客户端)
-
-## 工作方式
-
-![Agent 通过 MCP 连接 aBridge Server，macOS、Windows、Linux、Android 和浏览器客户端分别通过 WebSocket 连接 Server。](docs/assets/architecture.svg)
-
-Agent 通过 MCP 把请求交给 Server，由 Server 核对授权并派发给目标客户端。Chrome 扩展按 Profile 独立注册，浏览器会话使用各自的任务标签页。
+其他设备按上表的安装指引连接，上线后同样在管理台为 Agent 授予所需能力。
 
 ## 评测与验证
 

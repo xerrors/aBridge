@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="340" height="454" viewBox="0 0 340 454" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">aBridge 控制架构</title>
+  <desc id="desc">Codex、Pi 等 Agent 通过 MCP 向自托管的 aBridge Server 发送控制请求。Server 检查授权并管理会话，再通过客户端主动建立的 WebSocket 连接派发请求。Chrome 扩展、无头浏览器、Android、macOS、Windows 预览及 Linux CLI 各自连接 Server。</desc>
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; fill: #202D42; }
+      .muted { fill: #52637B; }
+      .label { fill: #0058C2; font-weight: 650; }
+      .strong { font-weight: 650; }
+      .card { fill: #FFFFFF; stroke: #D8E2EF; }
+      .server { fill: #EDF4FF; stroke: #78AAF0; stroke-width: 1.5; }
+      .wire { fill: none; stroke: #0066DD; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+      .icon { fill: none; stroke: #0058C2; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+      .icon-tile { fill: #EDF4FF; }
+
+      @media (prefers-color-scheme: dark) {
+        .canvas { fill: #161D29; }
+        text { fill: #EDF3FC; }
+        .muted { fill: #AFC0D5; }
+        .label { fill: #8CBEFF; }
+        .card { fill: #1C2636; stroke: #3B506A; }
+        .server { fill: #192F4D; stroke: #629EF0; }
+        .icon-tile { fill: #253A56; }
+        .client-tile { fill: #263349; }
+        .icon, .wire { stroke: #8CBEFF; }
+        #bridge-mark { fill: #79B5FF; }
+        .port { fill: #1C2636; stroke: #8CBEFF; }
+      }
+    </style>
+    <g id="agent-icon"><path d="m9 8-4 4 4 4m6-8 4 4-4 4M12 5v2m0 10v2"/></g>
+    <g id="bridge-mark" fill="#0066DD" stroke="none">
+      <path d="M2 4H48V15H28C19 15 14 20 11 27H2Z"/>
+      <path d="M62 19V39H15C15 31 22 27 30 27H44C50 27 53 23 55 19Z"/>
+    </g>
+    <g id="chrome-icon"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8.3M8.97 13.75 4.8 6.5m10.23 7.25-4.15 7.2"/></g>
+    <g id="headless-icon"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-13 3 2 2-2 2m5 0h3"/></g>
+    <g id="android-icon"><path d="m8 7-2-3m10 3 2-3M4 17v-1a8 8 0 0 1 16 0v1Z"/><path d="M9 13h.01M15 13h.01" stroke-width="2.5"/></g>
+    <g id="macos-icon"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></g>
+    <g id="windows-icon"><path d="M4 5.5 20 3v18L4 18.5Zm8-1.25v15.5M4 12h16"/></g>
+    <g id="linux-icon"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></g>
+  </defs>
+  <rect width="340" height="454" rx="14" fill="#F4F6FA" class="canvas"/>
+
+  <!-- Horizontal protocol labels stay alongside the vertical connections. -->
+  <path class="wire" d="M170 79V114m-5-6 5 6 5-6M170 208V253"/>
+  <text x="184" y="101" font-size="15" class="label">MCP</text>
+  <text x="184" y="236" font-size="15" class="label">WebSocket</text>
+  <text x="156" y="236" text-anchor="end" font-size="13" class="muted">客户端发起</text>
+
+  <rect x="40" y="16" width="260" height="63" rx="11" class="card"/>
+  <rect x="53" y="30" width="34" height="34" rx="8" class="icon-tile"/>
+  <use href="#agent-icon" x="58" y="35" class="icon"/>
+  <text x="98" y="54" font-size="21" class="strong">Agent</text>
+  <text x="167" y="54" font-size="15" class="muted">Codex · Pi</text>
+
+  <rect x="26" y="121" width="288" height="87" rx="12" class="server"/>
+  <use href="#bridge-mark" transform="translate(43 137) scale(.58)"/>
+  <text x="93" y="157" font-size="22" class="strong">aBridge Server</text>
+  <text x="93" y="184" font-size="14" class="muted">自托管 · 检查授权 · 管理会话</text>
+
+  <rect x="15" y="254" width="310" height="184" rx="12" class="card"/>
+  <text x="27" y="285" font-size="18" class="strong">客户端</text>
+  <rect x="27" y="297" width="139" height="38" rx="7" fill="#F4F7FC" class="client-tile"/>
+  <use href="#chrome-icon" x="35" y="304" class="icon"/>
+  <text x="66" y="321" font-size="14" class="strong">Chrome 扩展</text>
+  <rect x="174" y="297" width="139" height="38" rx="7" fill="#F4F7FC" class="client-tile"/>
+  <use href="#headless-icon" x="182" y="304" class="icon"/>
+  <text x="213" y="321" font-size="14" class="strong">无头浏览器</text>
+  <rect x="27" y="340" width="139" height="38" rx="7" fill="#F4F7FC" class="client-tile"/>
+  <use href="#android-icon" x="35" y="347" class="icon"/>
+  <text x="66" y="364" font-size="14" class="strong">Android</text>
+  <rect x="174" y="340" width="139" height="38" rx="7" fill="#F4F7FC" class="client-tile"/>
+  <use href="#macos-icon" x="182" y="347" class="icon"/>
+  <text x="213" y="364" font-size="14" class="strong">macOS</text>
+  <rect x="27" y="383" width="139" height="38" rx="7" fill="#F4F7FC" class="client-tile"/>
+  <use href="#windows-icon" x="35" y="390" class="icon"/>
+  <text x="66" y="407" font-size="14" class="strong">Windows 预览</text>
+  <rect x="174" y="383" width="139" height="38" rx="7" fill="#F4F7FC" class="client-tile"/>
+  <use href="#linux-icon" x="182" y="390" class="icon"/>
+  <text x="213" y="407" font-size="14" class="strong">Linux CLI</text>
+  <circle cx="170" cy="253" r="3.5" fill="#FFFFFF" stroke="#0066DD" stroke-width="2" class="port"/>
+</svg>
